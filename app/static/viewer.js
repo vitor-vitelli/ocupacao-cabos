@@ -44,10 +44,13 @@ export class Visualizador {
     this.camera.updateProjectionMatrix();
   }
 
-  async carregar(url) {
-    const gltf = await new GLTFLoader().loadAsync(url);
+  async carregar(urls) {
+    // um GLB por arquivo IFC do projeto; todos foram gravados com a mesma origem, então só se somam
+    const carregador = new GLTFLoader();
+    const cenas = await Promise.all([].concat(urls).map(u => carregador.loadAsync(u).then(g => g.scene)));
     if (this.raiz) this.scene.remove(this.raiz);
-    this.raiz = gltf.scene;
+    this.raiz = new THREE.Group();
+    cenas.forEach(c => this.raiz.add(c));
     this.raiz.rotation.x = -Math.PI / 2;           // IFC é Z para cima
     this.scene.add(this.raiz);
     this.malhas.clear();

@@ -52,6 +52,7 @@ class ItemCatalogo:
     marca: str = ""        # fabricante (vazio = tabela das planilhas)
     referencia: str = ""   # linha do produto, ex.: "SINTENAX CTL FLEX"
     padrao: bool = False   # entre itens do mesmo código, o usado quando o cabo não escolhe referência
+    tensao: str = ""       # tensão de isolamento, ex.: "0,6/1kV", "450/750V"
 
     @property
     def rotulo(self) -> str:
@@ -76,12 +77,34 @@ def _norm_ref(s) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip().upper()
 
 
+def tensao_volts(t) -> float:
+    """'0,6/1kV' -> 1000 ; '450/750V' -> 750 ; '8,7/15 kV' -> 15000 ; '' -> 0 (a maior tensão do texto)."""
+    m = re.search(r"([\d.,]+)\s*(k?V)\s*$", str(t or "").strip(), flags=re.IGNORECASE)
+    if not m:
+        return 0.0
+    try:
+        v = float(m.group(1).replace(",", "."))
+    except ValueError:
+        return 0.0
+    return v * (1000 if m.group(2).lower().startswith("k") else 1)
+
+
+def norm_tensao(t) -> str:
+    """'0,6/1 kV' == '0,6/1kV' == '0.6/1KV'"""
+    return re.sub(r"\s+", "", str(t or "")).replace(".", ",").upper()
+
+
 class Catalogo:
     """Vários itens podem ter o mesmo código (marcas/referências diferentes).
-    Escolha: referência pedida pelo cabo > item marcado como padrão > 1º item das planilhas (sem marca,
-    como o VLOOKUP) > 1º item."""
+    Escolha: referência pedida pelo cabo > (com tensão do cabo: só itens de fabricante dessa tensão) >
+      item marcado como padrão >
+      preferir_fabricante=True: 1º item de fabricante na ordem do catálogo (a tensão NÃO é suposta: se houver
+      mais de uma, o cabo é marcado como "tensão não definida");
+      sem item de fabricante, ou preferir_fabricante=False: 1º item das planilhas (sem marca, como o VLOOKUP)
+    > 1º item."""
 
-    def __init__(self, itens: list[ItemCatalogo]):
+    def __init__(self, itens: list[ItemCatalogo], preferir_fabricante: bool = True):
+        self.preferir_fabricante = preferir_fabricante
         self._idx: dict[str, list[ItemCatalogo]] = {}
         for it in itens:
             self._idx.setdefault(it.codigo.upper(), []).append(it)
@@ -89,7 +112,15 @@ class Catalogo:
     def opcoes(self, chave: str) -> list[ItemCatalogo]:
         return self._idx.get(chave.upper(), [])
 
-    def buscar(self, aplicacao, n_condutores, secao, referencia: str = "") -> Optional[ItemCatalogo]:
+    def tensoes(self, chave: str) -> list[str]:
+        """Tensões de isolamento dos itens de fabricante de um código (sem repetir, da maior para a menor)."""
+        vistos = {}
+        for it in self.opcoes(chave):
+            if it.marca and it.tensao:
+                vistos.setdefault(norm_tensao(it.tensao), it.tensao)
+        return sorted(vistos.values(), key=lambda t: -tensao_volts(t))
+
+    def buscar(self, aplicacao, n_condutores, secao, referencia: str = "", tensao: str = "") -> Optional[ItemCatalogo]:
         its = self.opcoes(chave_catalogo(aplicacao, n_condutores, secao))
         if not its:
             return None
@@ -99,8 +130,17 @@ class Catalogo:
                 if r in (_norm_ref(it.rotulo), _norm_ref(it.referencia)):
                     return it
             return None
-        return (next((it for it in its if it.padrao), None)
-                or next((it for it in its if not it.marca), its[0]))   # sem escolha: tabela das planilhas
+        if tensao:
+            its = [it for it in its if it.marca and norm_tensao(it.tensao) == norm_tensao(tensao)]
+            if not its:
+                return None
+        padrao = next((it for it in its if it.padrao), None)
+        if padrao:
+            return padrao
+        fab = [it for it in its if it.marca]
+        if self.preferir_fabricante and fab:
+            return fab[0]
+        return next((it for it in its if not it.marca), its[0])   # tabela das planilhas
 
     def __len__(self):
         return sum(len(v) for v in self._idx.values())
@@ -119,6 +159,7 @@ class Cabo:
     montagem: str            # DE  'T' trifólio | 'L' linear
     rota: str = ""           # DJ  lista de trechos separados por ", " / "; "
     referencia: str = ""     # marca/referência escolhida no catálogo (vazio = padrão)
+    tensao: str = ""         # tensão de isolamento pedida (ex.: "0,6/1kV"); vazio = não definida
     # valores do catálogo (preenchidos por resolver())
     d_condutor: Optional[float] = None   # DC
     d_externo: Optional[float] = None    # DD
@@ -128,10 +169,13 @@ class Cabo:
 
     def resolver(self, cat: Catalogo):
         chave = chave_catalogo(self.aplicacao, self.n_condutores, self.secao)
-        it = cat.buscar(self.aplicacao, self.n_condutores, self.secao, self.referencia)
+        it = cat.buscar(self.aplicacao, self.n_condutores, self.secao, self.referencia, self.tensao)
         if it is None:
             if self.referencia and cat.opcoes(chave):
                 self.erro = f"Referência '{self.referencia}' não existe no catálogo para {chave}"
+            elif self.tensao and cat.opcoes(chave):
+                self.erro = f"Não há {chave} de {self.tensao} no catálogo" + \
+                    (f" (há: {', '.join(cat.tensoes(chave))})" if cat.tensoes(chave) else "")
             else:
                 self.erro = f"Cabo não encontrado no catálogo: {chave}"
             return

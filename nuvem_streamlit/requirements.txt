@@ -1,0 +1,12 @@
+# Dependências da cópia de testes no Streamlit Community Cloud.
+# O Cloud lê este arquivo por estar na mesma pasta do streamlit_app.py.
+streamlit==1.68.0
+a2wsgi>=1.10
+Flask>=3.1
+ifcopenshell>=0.8
+networkx>=3.3
+numpy>=1.26
+openpyxl>=3.1
+pymupdf>=1.24
+scipy>=1.12
+trimesh>=4.0

@@ -1,7 +1,7 @@
 """
 Servidor local do app de Ocupação de Cabos.
 uso:  python app/servidor.py [--porta 8765] [--abrir]
-Os projetos ficam em ./projetos/<id>/ (projeto.json, modelo.ifc, modelo.glb, saidas/).
+Os projetos ficam em ./projetos/<id>/ (projeto.json, modelos/<arquivo>.ifc|.glb, saidas/).
 """
 from __future__ import annotations
 
@@ -67,7 +67,8 @@ def ifc_leve(proj):
     p = copy.copy(proj)
     ifc = proj.get("ifc")
     if ifc:
-        p["ifc"] = {k: v for k, v in ifc.items() if k not in ("elementos", "conexoes", "contexto_guids")}
+        p["ifc"] = {k: v for k, v in ifc.items() if k not in ("elementos", "conexoes", "contexto_guids", "modelos")}
+        p["ifc"]["modelos"] = [{k: v for k, v in m.items() if k != "contexto_guids"} for m in ifc.get("modelos") or []]
         p["ifc"]["elementos"] = {e["guid"]: [e["categoria"], e["tipo"], e.get("nome", ""), e.get("tag", ""),
                                              e.get("trecho")] for e in ifc.get("elementos") or []}
         p["ifc"]["n_conexoes"] = len(ifc.get("conexoes") or [])
@@ -145,27 +146,98 @@ def simular(pid):
     return jsonify({"resultados": modelo.calcular(proj)})
 
 
+def id_modelo(nome: str) -> str:
+    """Id do arquivo IFC dentro do projeto (vem do nome; o mesmo nome substitui o arquivo anterior)."""
+    s = "".join(ch for ch in unicodedata.normalize("NFKD", os.path.splitext(os.path.basename(nome or ""))[0])
+                if not unicodedata.combining(ch)).lower()
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:60] or "modelo"
+
+
+def caminho_modelo(p: str, m: dict, ext: str) -> str:
+    rel = m.get("arquivo") if ext == ".ifc" else m.get("glb")
+    if not rel:
+        rel = os.path.splitext(m.get("arquivo") or f"modelos/{m['id']}.ifc")[0] + ext
+    return os.path.join(p, rel)
+
+
+def _ler_modelo(p, proj, mid, nome, origem, perfil):
+    """Lê um arquivo IFC e mescla no projeto, com o 3D alinhado aos outros arquivos."""
+    ifc = proj.get("ifc") or {}
+    reg = next((m for m in ifc.get("modelos") or [] if m["id"] == mid), None)
+    glb = caminho_modelo(p, reg, ".glb") if reg else os.path.join(p, "modelos", f"{mid}.glb")
+    outros = [m for m in ifc.get("modelos") or [] if m["id"] != mid]
+    offset = ifc.get("offset") if outros else None   # o primeiro arquivo define a origem do 3D
+    leit = ler_ifc(origem, perfil=perfil, glb_saida=glb, glb_offset=offset)
+    if not outros and proj.get("ifc"):
+        proj["ifc"]["offset"] = (leit.get("glb") or {}).get("offset")
+    rel_ifc = os.path.relpath(origem, p).replace(os.sep, "/")
+    rel_glb = os.path.relpath(glb, p).replace(os.sep, "/") if leit.get("glb") else None
+    rel = modelo.aplicar_leitura_ifc(proj, leit, rel_ifc, rel_glb, modelo_id=mid, nome=nome)
+    return {"arquivo": nome, **rel}
+
+
 @app.post("/api/projetos/<pid>/ifc")
 def importar_ifc(pid):
-    arq = request.files.get("arquivo")
+    """Importa um ou vários IFC (ex.: um por CW). Sem arquivo, relê todos (troca de perfil).
+    'substituir' = id de um arquivo já importado que o arquivo enviado deve substituir."""
+    import json
+    arqs = [a for a in request.files.getlist("arquivo") if a and a.filename]
     p = pasta(pid)
-    destino = os.path.join(p, "modelo.ifc")
-    if arq:
-        arq.save(destino + ".novo")
-        os.replace(destino + ".novo", destino)
-    elif not os.path.exists(destino):
-        raise ValueError("Envie um arquivo IFC.")
+    os.makedirs(os.path.join(p, "modelos"), exist_ok=True)
     with TRAVA:
         proj = ler(pid)
         perfil = request.form.get("perfil")
-        import json
         perfil = json.loads(perfil) if perfil else (proj.get("ifc") or {}).get("perfil")
-        leit = ler_ifc(destino, perfil=perfil, glb_saida=os.path.join(p, "modelo.glb"))
-        rel = modelo.aplicar_leitura_ifc(proj, leit, "modelo.ifc", "modelo.glb" if leit.get("glb") else None)
-        if arq:
-            proj["ifc"]["nome_original"] = arq.filename
+        rels = []
+        if arqs:
+            subst = (request.form.get("substituir") or "").strip()
+            for a in arqs:
+                mid = subst if (subst and len(arqs) == 1) else id_modelo(a.filename)
+                destino = os.path.join(p, "modelos", f"{mid}.ifc")
+                a.save(destino + ".novo")
+                os.replace(destino + ".novo", destino)
+                reg = next((m for m in (proj.get("ifc") or {}).get("modelos") or [] if m["id"] == mid), None)
+                if reg and reg.get("glb") and os.path.normpath(caminho_modelo(p, reg, ".glb")) != \
+                        os.path.normpath(os.path.join(p, "modelos", f"{mid}.glb")):
+                    reg["glb"] = f"modelos/{mid}.glb"   # arquivo antigo (modelo.glb na raiz) passa para modelos/
+                rels.append(_ler_modelo(p, proj, mid, a.filename, destino, perfil))
+        else:
+            ms = list((proj.get("ifc") or {}).get("modelos") or [])
+            if not ms:
+                raise ValueError("Envie um arquivo IFC.")
+            for m in ms:
+                origem = caminho_modelo(p, m, ".ifc")
+                if os.path.exists(origem):
+                    rels.append(_ler_modelo(p, proj, m["id"], m["nome"], origem, perfil))
         gravar(pid, proj)
-    return estado(pid, proj, relatorio_ifc=rel)
+    soma = {k: sorted({x for r in rels for x in r[k]}) for k in ("novos", "atualizados", "ausentes")}
+    return estado(pid, proj, relatorio_ifc={**soma, "arquivos": rels})
+
+
+@app.delete("/api/projetos/<pid>/ifc/<mid>")
+def remover_ifc(pid, mid):
+    p = pasta(pid)
+    with TRAVA:
+        proj = ler(pid)
+        reg = next((m for m in (proj.get("ifc") or {}).get("modelos") or [] if m["id"] == mid), None)
+        rel = modelo.remover_modelo_ifc(proj, mid)
+        gravar(pid, proj)
+    for ext in (".ifc", ".glb"):
+        try:
+            os.remove(caminho_modelo(p, reg, ext))
+        except OSError:
+            pass
+    return estado(pid, proj, relatorio_remocao={"arquivo": rel["removido"]["nome"], "ausentes": rel["ausentes"]})
+
+
+@app.get("/api/projetos/<pid>/glb/<mid>")
+def glb_modelo(pid, mid):
+    p = pasta(pid)
+    reg = next((m for m in (ler(pid).get("ifc") or {}).get("modelos") or [] if m["id"] == mid), None)
+    caminho = caminho_modelo(p, reg, ".glb") if reg else ""
+    if not reg or not os.path.exists(caminho):
+        raise FileNotFoundError("Arquivo sem modelo 3D")
+    return send_file(caminho, mimetype="model/gltf-binary", max_age=0)
 
 
 @app.get("/api/projetos/<pid>/modelo.glb")
@@ -320,15 +392,35 @@ def exportar(pid, tipo):
         arq = relatorio.excel(proj, res, os.path.join(saidas, f"{base} - ocupacao.xlsx"))
     elif tipo == "pdf":
         arq = relatorio.pdf(proj, res, os.path.join(saidas, f"{base} - memoria de calculo.pdf"))
+    elif tipo == "docx":
+        arq = relatorio.docx(proj, res, os.path.join(saidas, f"{base} - memoria de calculo.docx"))
     elif tipo == "ifc":
-        origem = os.path.join(p, "modelo.ifc")
-        if not os.path.exists(origem):
+        # um IFC atualizado para cada arquivo importado; vários -> um .zip com todos
+        ms = [m for m in (proj.get("ifc") or {}).get("modelos") or []
+              if os.path.exists(caminho_modelo(p, m, ".ifc"))]
+        so = request.args.get("modelo")
+        if so:
+            ms = [m for m in ms if m["id"] == so]
+        if not ms:
             raise ValueError("O projeto não tem IFC importado.")
-        nome = os.path.splitext((proj.get("ifc") or {}).get("nome_original") or "modelo.ifc")[0]
-        arq = os.path.join(saidas, f"{nome} - ocupacao.ifc")
-        info = ifc_escrita.exportar(proj, res, origem, arq, grupos_por_cabo=request.args.get("grupos", "1") == "1")
-        proj["historico"].append({"quando": modelo.agora(), "acao": "exportar_ifc", "detalhe": info})
+        grupos = request.args.get("grupos", "1") == "1"
+        feitos, infos = [], []
+        for m in ms:
+            nome = os.path.splitext(os.path.basename(m.get("nome") or m["id"]))[0]
+            saida = os.path.join(saidas, f"{nome} - ocupacao.ifc")
+            info = ifc_escrita.exportar(proj, res, caminho_modelo(p, m, ".ifc"), saida, grupos_por_cabo=grupos)
+            feitos.append(saida)
+            infos.append({"arquivo": m.get("nome"), **{k: v for k, v in info.items() if k != "arquivo"}})
+        proj["historico"].append({"quando": modelo.agora(), "acao": "exportar_ifc", "detalhe": infos})
         gravar(pid, proj)
+        if len(feitos) == 1:
+            arq = feitos[0]
+        else:
+            import zipfile
+            arq = os.path.join(saidas, f"{base} - IFCs com ocupacao.zip")
+            with zipfile.ZipFile(arq, "w", zipfile.ZIP_DEFLATED) as z:
+                for f in feitos:
+                    z.write(f, os.path.basename(f))
     elif tipo == "json":
         arq = os.path.join(p, "projeto.json")
     else:

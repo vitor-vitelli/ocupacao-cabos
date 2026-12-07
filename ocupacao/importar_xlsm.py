@@ -129,7 +129,7 @@ def importar_para_projeto(projeto: dict, caminho: str) -> dict:
     import re
     from dataclasses import asdict
 
-    from .modelo import agora, indice_nomes, norm
+    from .modelo import agora, indice_nomes, norm, num
 
     leg = carregar(caminho)
     nome_arq = os.path.basename(caminho)
@@ -181,9 +181,32 @@ def importar_para_projeto(projeto: dict, caminho: str) -> dict:
     # trechos
     idx = indice_nomes(projeto)
     cpp = projeto["premissas"].get("carga_propria_padrao", 10)
+    rel["ajustes_aplicados"] = []
+
+    def ajustar_existente(nome, valores):
+        """Trecho da planilha que já existe (ex.: veio do IFC): leva os ajustes da planilha (nº de camadas,
+        reserva…) para o trecho/compartimento, sem sobrescrever o que já foi definido no projeto."""
+        tipo, alvo = idx[norm(nome)]
+        destino = None
+        for tr in projeto["trechos"]:
+            if tipo == "unidade" and tr["id"] == alvo:
+                destino = tr
+            for c in tr.get("compartimentos") or []:
+                if tipo == "unidade" and f"{tr['id']}-{c['sufixo']}" == alvo:
+                    destino = c
+        if destino is None:
+            return
+        feitos = [k for k, v in valores.items() if v is not None and num(destino.get(k)) is None]
+        for k in feitos:
+            destino[k] = valores[k]
+        if feitos:
+            rel["ajustes_aplicados"].append(f"{alvo}: " + ", ".join(f"{k.replace('ov_', '')}={valores[k]}" for k in feitos))
+
     for t in leg.leitos:
         if norm(t.nome) in idx:
             rel["trechos_existentes"].append(t.nome)
+            ajustar_existente(t.nome, {"ov_reserva": t.ov_reserva, "ov_camadas": t.ov_camadas,
+                                       "ov_kg_m_100mm": t.ov_kg_m_100mm, "ov_vol_comb": t.ov_vol_comb})
             continue
         projeto["trechos"].append({
             "id": t.nome, "tipo": "leito", "aplicacao": t.aplicacao, "largura": t.largura, "altura": None,
@@ -199,6 +222,7 @@ def importar_para_projeto(projeto: dict, caminho: str) -> dict:
             continue
         if norm(e.nome) in idx:
             rel["trechos_existentes"].append(e.nome)
+            ajustar_existente(e.nome, {"ov_reserva": e.ov_reserva})
             continue
         projeto["trechos"].append({
             "id": e.nome, "tipo": "eletroduto", "aplicacao": e.aplicacao, "largura": None, "altura": None,

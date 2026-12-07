@@ -156,7 +156,7 @@ function statusCabo(tag) {
   if (r.segregacao.length) return { st: 'PEND', txt: 'Segregação: ' + r.segregacao.join(', ') };
   const ruins = r.rota.filter(u => S.res.unidades[u]?.status === 'PEND');
   if (ruins.length) return { st: 'PEND', txt: 'Passa por trechos reprovados: ' + ruins.join(', ') };
-  return { st: 'OK', txt: '' };
+  return { st: 'OK', txt: r.tensao_indefinida ? `Tensão não definida; usando ${r.tensao} (${r.referencia})` : '' };
 }
 
 // ---------------------------------------------------------------- edição genérica (data-bind)
@@ -243,6 +243,7 @@ RENDER.painel = () => {
     [r.cabos_com_erro, 'Cabos com formação fora do catálogo', true],
     [r.cabos_com_pendencia, 'Cabos citando trecho que não existe', true],
     [r.cabos_segregacao, 'Cabos em trecho de outra família (segregação)', true],
+    [r.cabos_tensao_indefinida, 'Cabos sem tensão definida (o catálogo tem mais de uma)', false],
     [r.cabos_sem_rota, 'Cabos sem rota definida', false],
     [r.trechos_sem_ifc, 'Trechos sem elemento no IFC', false],
   ];
@@ -250,7 +251,7 @@ RENDER.painel = () => {
   const limUn = u => limiteOcup(u.tipo, tpor.get(u.trecho)?.ov_reserva);
   return `
   <h2 style="margin-bottom:2px">${esc(p.nome)}</h2>
-  <p class="muted" style="margin:0 0 14px">${r.modo === 'corrigido' ? 'Cálculo no modo corrigido (NBR 5410).' : 'Cálculo no modo legado, igual às planilhas.'} Altere em Premissas.</p>
+  <p class="muted" style="margin:0 0 14px">${r.modo === 'corrigido' ? 'Cálculo no modo corrigido (NBR 5410)' : 'Cálculo no modo legado (regras das planilhas)'}, ${(S.proj.premissas.catalogo_preferido || 'fabricante') === 'planilha' ? 'com os cabos das planilhas antigas' : 'com os cabos do catálogo de fabricante'}. Altere em Premissas.</p>
   ${semNada ? `<div class="comecar"><h3>Como começar</h3>
     <p><b>Opção A — modelo primeiro:</b> importe o IFC das bandejas. Os trechos são criados a partir da TAG dos segmentos;
     depois cadastre/importe os cabos e monte as rotas (manual ou automática pelo modelo).</p>
@@ -278,7 +279,7 @@ RENDER.painel = () => {
       <td>${u.tipo === 'leito' ? chip(u.st_geral_carga) : '–'}</td><td>${u.tipo === 'leito' ? chip(u.st_geral_vol) : '–'}</td><td>${chip(u.status)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma unidade reprovada.</p>'}
    </div>
    <div class="dir"><h3>Modelo IFC</h3>
-    ${p.ifc ? `<div class="grade"><label>Arquivo</label><div>${esc(p.ifc.nome_original || p.ifc.arquivo)}</div>
+    ${p.ifc ? `<div class="grade"><label>${(p.ifc.modelos || []).length > 1 ? 'Arquivos' : 'Arquivo'}</label><div>${(p.ifc.modelos || []).map(m => `<span class="chip">${esc(m.nome)}</span>`).join(' ')}</div>
       <label>Schema</label><div>${esc(p.ifc.schema)}</div><label>Importado em</label><div>${esc((p.ifc.importado_em || '').replace('T', ' '))}</div>
       <label>Elementos</label><div>${Object.entries(p.ifc.diagnostico?.contagem || {}).map(([k, v]) => `<span class="chip">${esc(k)}: ${v}</span>`).join('')}</div>
       <label>Conexões</label><div>${p.ifc.n_conexoes}</div></div>
@@ -321,7 +322,7 @@ function detalheTrecho() {
   return `<div style="display:flex;gap:8px;align-items:center"><h2 style="margin:0;flex:1">${esc(t.id)}</h2>
     ${(t.ifc_guids || []).length ? `<button class="sec peq" data-acao="ver3d-trecho" data-id="${esc(t.id)}">Ver no 3D</button>` : ''}
     <button class="perigo peq" data-acao="excluir-trecho" data-id="${esc(t.id)}">Excluir</button></div>
-    <p class="muted">${t.origem === 'ifc' ? 'Criado a partir do IFC' : 'Criado manualmente / planilha'}${(t.ifc_guids || []).length ? ` · ${t.ifc_guids.length} elementos IFC, ${t.n_segmentos ?? '?'} segmentos` : ''}${(t.partes || 1) > 1 ? ` · <span class="aviso-linha">${t.partes} partes desconectadas no modelo</span>` : ''}</p>
+    <p class="muted">${t.origem === 'ifc' ? 'Criado a partir do IFC' : 'Criado manualmente / planilha'}${(t.ifc_guids || []).length ? ` · ${t.ifc_guids.length} elementos IFC, ${t.n_segmentos ?? '?'} segmentos` : ''}${arquivosDoTrecho(t)}${(t.partes || 1) > 1 ? ` · <span class="aviso-linha">${t.partes} partes desconectadas no modelo</span>` : ''}</p>
     <div class="grade">
       <label>Nome (TAG)</label><div style="display:flex;gap:6px"><input id="novo-nome-trecho" value="${esc(t.id)}"><button class="sec peq" data-acao="renomear" data-id="${esc(t.id)}">Renomear</button></div>
       <label>Tipo</label>${sel(b('tipo'), t.tipo || 'leito', [['leito', 'Leito / eletrocalha'], ['eletroduto', 'Eletroduto']])}
@@ -467,7 +468,11 @@ function corte(u) {
 }
 function familia(aplic) {
   const a = (aplic || '').toUpperCase();
-  return a.startsWith('MT') ? 'MT' : a.startsWith('INST') ? 'INST' : a.startsWith('CT') ? 'CT' : 'BT';
+  if (a.startsWith('MT')) return 'MT';
+  if (a.startsWith('INST')) return 'INST';
+  if (a.startsWith('CT')) return 'CT';
+  const tp = (S.proj?.premissas?.tipos_cabo || []).find(t => String(t.codigo).toUpperCase() === a);   // tipo criado pelo usuário
+  return tp ? ({ INST: 'INST', CONTROLE: 'CT' }[tp.familia] || 'BT') : 'BT';
 }
 const corFamilia = aplic => CORES_APLIC[familia(aplic)];
 
@@ -483,7 +488,11 @@ RENDER.cabos = () => {
     const rotaTxt = (c.rota || []).map(x => `<span class="chip${(r.pendentes || []).includes(x) ? ' ruim' : ''}">${esc(x)}</span>`).join('') + (c.rota_pendente || []).map(x => `<span class="chip ruim" title="texto da rota original sem trecho">${esc(x)}</span>`).join('');
     lin.push(`<tr><td style="min-width:150px">${inp(b('tag'), c.tag)}</td><td style="min-width:95px">${inp(b('aplicacao'), c.aplicacao, { tipo: 'maius', lista: 'dl-aplic-cabo' })}</td>
       <td style="width:62px">${inp(b('n_cabos'), c.n_cabos, { tipo: 'num' })}</td><td style="width:62px">${inp(b('n_condutores'), c.n_condutores, { tipo: 'num' })}</td>
-      <td style="width:70px">${inp(b('secao'), c.secao, { tipo: 'num' })}</td><td style="width:54px">${sel(b('montagem'), (c.montagem || 'L').toUpperCase(), [['L', 'L'], ['T', 'T']])}</td>
+      <td style="width:70px">${inp(b('secao'), c.secao, { tipo: 'num' })}</td><td style="min-width:105px">${sel(b('montagem'), (c.montagem || 'L').toUpperCase(), [['L', 'Lado a lado'], ['T', 'Trifólio']])}</td>
+      <td style="min-width:120px"${r.tensao_indefinida ? ` class="tensao-indef" title="Há mais de uma tensão no catálogo para esta formação; por enquanto o cálculo usa ${esc(r.tensao)} (${esc(r.referencia)}). Escolha a do projeto."` : ''}>${(r.tensoes || []).length > 1 || c.tensao
+        ? sel(b('tensao'), c.tensao || '', [['', r.tensao_indefinida ? 'a definir' : `${r.tensao || '–'} (padrão)`],
+          ...[...new Set([...(r.tensoes || []), ...(c.tensao ? [c.tensao] : [])])].map(t => [t, t])])
+        : `<span class="muted">${esc(r.tensao || '–')}</span>`}</td>
       <td style="min-width:150px">${(r.opcoes || []).length > 1 || c.referencia ? sel(b('referencia'), c.referencia || '',
         [['', 'padrão' + (c.referencia ? '' : ': ' + (r.referencia || '–'))], ...[...new Set([...(r.opcoes || []), ...(c.referencia ? [c.referencia] : [])])].map(o => [o, o])])
         : `<span class="muted">${esc(r.referencia || '–')}</span>`}</td>
@@ -497,7 +506,7 @@ RENDER.cabos = () => {
     <span class="muted">${lin.length} de ${S.proj.cabos.length}</span><span style="flex:1"></span>
     <a class="muted" href="/api/modelo_lista_cabos.xlsx">modelo de lista (.xlsx)</a>
     <button class="sec" data-acao="imp-lista">Importar lista</button><button data-acao="novo-cabo">+ Novo cabo</button></div>
-  <div data-rola="cabos"><table class="t"><thead><tr><th>TAG</th><th>Aplicação</th><th title="nº de cabos do circuito">Nº cabos</th><th title="nº de condutores (ou pares/ternas)">Nº cond.</th><th>Seção [mm²]</th><th title="L = linear, T = trifólio">Mont.</th><th title="marca/referência do catálogo">Referência</th>
+  <div data-rola="cabos"><table class="t"><thead><tr><th>TAG</th><th>Aplicação</th><th title="nº de cabos do circuito">Nº cabos</th><th title="nº de condutores (ou pares/ternas)">Nº cond.</th><th>Seção [mm²]</th><th title="Lado a lado: cada cabo ocupa 1 diâmetro na largura. Trifólio: 3 cabos de 1 condutor em triângulo, ocupam 2 diâmetros a cada 3.">Montagem</th><th title="tensão de isolamento; vazio = a da premissa (BT) ou a do item padrão">Tensão</th><th title="marca/referência do catálogo">Referência</th>
     <th>Origem</th><th>Destino</th><th>Rota</th><th class="num">Compr. [m]</th><th class="num">Ø ext</th><th>Status</th><th></th></tr></thead>
     <tbody>${lin.join('') || '<tr><td colspan="14" class="muted">Nenhum cabo.</td></tr>'}</tbody></table></div>`;
 };
@@ -542,8 +551,9 @@ function desenharRota(msg = '') {
 }
 
 // ---------------------------------------------------------------- Modelo 3D
+const modelos3d = () => (S.proj?.ifc?.modelos || []).filter(m => m.glb);
 async function garantirViewer() {
-  if (!S.proj.ifc?.glb) return false;
+  if (!modelos3d().length) return false;
   if (!S.viewer) {
     try {
       const { Visualizador } = await import('./viewer.js');
@@ -554,10 +564,11 @@ async function garantirViewer() {
     }
   }
   if (S.viewer === false) return false;
-  const url = `/api/projetos/${S.pid}/modelo.glb?v=${encodeURIComponent(S.proj.ifc.importado_em || '')}`;
+  const urls = modelos3d().map(m => `/api/projetos/${S.pid}/glb/${encodeURIComponent(m.id)}?v=${encodeURIComponent(m.importado_em || '')}`);
+  const url = urls.join('|');
   if (S.viewerUrl !== url) {
     S.viewerUrl = url;
-    try { await S.viewer.carregar(url); } catch (e) { aviso('Erro ao carregar o modelo 3D: ' + e.message, true); }
+    try { await S.viewer.carregar(urls); } catch (e) { aviso('Erro ao carregar o modelo 3D: ' + e.message, true); }
   }
   return true;
 }
@@ -583,7 +594,7 @@ function corElemento(g) {
 }
 RENDER.modelo = async () => {
   const pn = $('#painel-3d');
-  if (!S.proj.ifc?.glb) { pn.innerHTML = ''; $('#viewer').innerHTML = `<div class="vazio">Importe um IFC para ver o modelo 3D.<br><button data-acao="imp-ifc">Importar IFC</button></div>`; return; }
+  if (!modelos3d().length) { pn.innerHTML = ''; $('#viewer').innerHTML = `<div class="vazio">Importe um IFC para ver o modelo 3D.<br><button data-acao="imp-ifc">Importar IFC</button></div>`; return; }
   const g = S.sel3d, e = g && S.proj.ifc.elementos[g], r = g && S.res.elementos[g];
   const legenda = S.modo3d === 'ocupacao' ? [['#38761d', '≤20%'], ['#93c47d', '≤50%'], ['#f1c232', '≤80%'], ['#e69138', '≤100%'], ['#c00000', '>100%'], [COR.sem3d, 'sem cálculo']]
     : S.modo3d === 'aplicacao' ? Object.entries(CORES_APLIC) : [[COR.ok, 'OK'], [COR.pend, 'Pendente'], [COR.sem3d, 'Sem cabos ou sem trecho'], [COR.suporte3d, 'Suporte'], [COR.destaque, 'Destaque']];
@@ -655,6 +666,10 @@ RENDER.premissas = () => {
   return `<div class="duas" style="height:auto"><div class="esq" style="max-width:640px"><h2>Premissas de cálculo</h2>
     <div class="grade" style="grid-template-columns:260px 1fr">
       <label>Modo de cálculo</label>${sel('prem|modo', p.modo, [['legado', 'Legado — reproduz as planilhas'], ['corrigido', 'Corrigido — NBR 5410 e correções']])}
+      <label title="Para cabos de BT que não têm tensão própria na aba Cabos">Tensão dos cabos de BT</label>${sel('prem|tensao_bt', p.tensao_bt || '',
+        [['', 'Não definida (escolher por cabo)'], ...tensoesBT().map(t => [t, t])])}
+      <label title="Vale para os cabos sem referência escolhida na aba Cabos">Cabos sem referência escolhida</label>${sel('prem|catalogo_preferido', p.catalogo_preferido || 'fabricante',
+        [['fabricante', 'Catálogo de fabricante (ex.: Prysmian)'], ['planilha', 'Valores das planilhas antigas (legado)']])}
       <label>Reserva em leitos [%]</label>${inp('prem|reserva_leito', p.reserva_leito, { tipo: 'pct' })}
       <label>Nº de camadas admitido</label>${inp('prem|camadas', p.camadas, { tipo: 'num' })}
       <label>Carga admissível [kg/m por 100 mm]</label>${inp('prem|kg_m_100mm', p.kg_m_100mm, { tipo: 'num' })}
@@ -670,6 +685,11 @@ RENDER.premissas = () => {
     <button class="peq" data-acao="dividir-ci">Aplicar a todos os leitos C/I</button></div>
     <p class="muted">Usada ao importar o IFC (trechos novos) e pelos botões "Dividir C/I". Largura fora da tabela: até 200 mm meio a meio; acima, instrumentação ≈ 1/3.
     "Aplicar a todos" sobrescreve as larguras dos compartimentos C e I de todos os leitos C/I.</p>
+    <h3>Tipos de cabo criados no projeto</h3>
+    ${tiposCabo().length ? `<table class="t" style="max-width:460px"><thead><tr><th>Código</th><th>Nome</th><th>Segregação</th><th></th></tr></thead><tbody>
+    ${tiposCabo().map((t, k) => `<tr><td>${esc(t.codigo)}</td><td>${esc(t.nome)}</td><td>${esc((FAM_SEG.find(f => f[0] === t.familia) || ['', '–'])[1])}</td>
+      <td><button class="perigo peq" data-acao="tipo-del" data-i="${k}" title="Excluir o tipo">✕</button></td></tr>`).join('')}</tbody></table>`
+      : '<p class="muted">Nenhum. Crie em Cabos → Cadastrar cabo → "+ Outro tipo" (ex.: fibra óptica, cabo de rede).</p>'}
     <div class="card" style="margin-top:12px"><b>Diferenças do modo corrigido</b><ul class="lista-av">
       <li>Eletrodutos: limite de ocupação da NBR 5410 (53% 1 cabo, 31% 2 cabos, 40% 3 ou mais) em vez da reserva fixa.</li>
       <li>Carga com reserva usa a carga admissível sobreposta do trecho (a planilha ignorava a sobreposição).</li>
@@ -686,6 +706,12 @@ RENDER.premissas = () => {
 };
 
 // ---------------------------------------------------------------- Catálogo
+// tensões de isolamento dos cabos de BT de fabricante no catálogo do projeto (maior primeiro)
+function tensoesBT() {
+  const vs = new Map();
+  S.proj.catalogo.forEach(it => { if (it.marca && it.tensao_isolamento && /^BT-/i.test(it.codigo)) vs.set(norm(it.tensao_isolamento), it.tensao_isolamento); });
+  return [...vs.values()].sort((a, b) => valTensao(b) - valTensao(a));
+}
 const rotuloItem = it => [it.marca, it.referencia].filter(Boolean).join(' ') || 'Planilha (legado)';
 // "BT-1x3x95" → "3 × 95 mm²"; INST(P)/INST(T) contam pares/ternas
 function formacaoTxt(codigo) {
@@ -730,7 +756,9 @@ RENDER.catalogo = () => {
     <button data-acao="cat-add">+ Item</button></div>
     ${faltando.length ? `<p class="aviso-linha">Formações usadas por cabos e ausentes do catálogo: ${faltando.map(k => `<a class="chip ruim" data-acao="cat-add" data-cod="${esc(k)}" style="cursor:pointer">+ ${esc(k)}</a>`).join('')}</p>` : ''}
     <p class="muted">Código = APLICAÇÃO-1xNºCONDUTORESxSEÇÃO, com a seção em mm² (ex.: CT-1x4x2,5 = 4 × 2,5 mm²; INST(P)-1x1x1,5 = 1 par × 1,5 mm²). Diâmetros em mm, peso em kg/km, resistência em Ω/km a 20 °C.
-    Pode haver várias marcas/referências com o mesmo código: o cabo usa a referência escolhida na aba Cabos; sem escolha, a marcada como <b>padrão</b>; sem padrão, a da planilha (legado).</p>
+    Pode haver várias marcas/referências com o mesmo código: o cabo usa a referência escolhida na aba Cabos; sem escolha, a marcada como <b>padrão</b>;
+    sem padrão, a de fabricante de maior tensão de isolamento (ex.: 0,6/1 kV antes de 450/750 V). A da planilha (legado) só entra quando nenhum fabricante tem a formação,
+    ou se em Premissas a opção "Cabos sem referência escolhida" estiver em "planilhas antigas".</p>
     <div data-rola="cat" style="overflow:auto"><table class="t"><thead><tr><th>Código</th><th title="nº de condutores (ou pares/ternas) × seção">Formação</th><th>Marca</th><th>Referência</th><th>Tensão</th><th>Isolação</th><th>Cobertura</th>
     <th>Ø cond. [mm]</th><th>Esp. isol. [mm]</th><th>Ø ext. [mm]</th><th>Peso [kg/km]</th><th>R 20°C [Ω/km]</th><th>Padrão</th><th>Fonte</th><th></th><th></th></tr></thead>
     <tbody>${lin.join('')}</tbody></table></div>
@@ -745,9 +773,15 @@ RENDER.ifc = () => {
   const d = ifc.diagnostico || {};
   const perfil = S.perfilEd ?? JSON.stringify(ifc.perfil, null, 2);
   const tagAtual = (ifc.perfil?.campos?.tag || [])[0] || '';
-  return `<div class="duas" style="height:auto"><div class="esq"><h2>Leitura do IFC</h2>
-    <div class="grade"><label>Arquivo</label><div>${esc(ifc.nome_original || ifc.arquivo)} (${esc(ifc.schema)})</div>
-      <label>Elementos</label><div>${Object.entries(d.contagem || {}).map(([k, v]) => `<span class="chip">${esc(k)}: ${v}</span>`).join('')}</div>
+  const ms = ifc.modelos || [];
+  return `<div class="duas" style="height:auto"><div class="esq"><h2>Arquivos IFC do projeto</h2>
+    ${tabelaModelos(ms, true)}
+    <p><button data-acao="imp-ifc">Adicionar arquivos IFC…</button></p>
+    <p class="muted">Projeto separado por área (um IFC por CW, por exemplo): importe todos. Trechos com a mesma TAG em arquivos
+    diferentes são somados, e bandejas que se encontram na divisa entre arquivos são ligadas automaticamente para a rota.
+    Importar de novo um arquivo com o mesmo nome substitui o anterior.</p>
+    <h2>Leitura</h2>
+    <div class="grade"><label>Elementos</label><div>${Object.entries(d.contagem || {}).map(([k, v]) => `<span class="chip">${esc(k)}: ${v}</span>`).join('')}</div>
       <label>Conexões encontradas</label><div>${d.n_conexoes ?? ifc.n_conexoes}</div>
       <label>Trechos</label><div>${S.proj.trechos.filter(t => (t.ifc_guids || []).length).length}</div></div>
     <h3>Campo usado como TAG do trecho</h3>
@@ -768,13 +802,31 @@ RENDER.ifc = () => {
     <input type="file" id="arq-perfil" accept=".json" hidden></div></div>`;
 };
 
+function tabelaModelos(ms, acoes) {
+  if (!ms.length) return '<p class="muted">Nenhum arquivo.</p>';
+  return `<table class="t"><thead><tr><th>Arquivo</th><th>Schema</th><th class="num">Elementos</th><th class="num">Trechos</th>
+    <th class="num" title="Ligações encontradas entre bandejas deste arquivo e de outros arquivos do projeto">Ligações na divisa</th><th>Importado em</th>${acoes ? '<th></th>' : ''}</tr></thead><tbody>
+    ${ms.map(m => `<tr><td>${esc(m.nome)}</td><td>${esc(m.schema || '')}</td><td class="num">${m.n_elementos ?? '–'}</td>
+      <td class="num">${m.n_trechos ?? '–'}</td><td class="num">${m.ligacoes_entre_arquivos ?? '–'}</td>
+      <td>${esc((m.importado_em || '').replace('T', ' '))}</td>
+      ${acoes ? `<td style="white-space:nowrap"><button class="sec peq" data-acao="ifc-subst" data-mid="${esc(m.id)}" title="Trocar por uma versão nova deste arquivo">Substituir…</button>
+        <button class="sec peq perigo" data-acao="ifc-remover" data-mid="${esc(m.id)}">Remover</button></td>` : ''}</tr>`).join('')}</tbody></table>`;
+}
+function arquivosDoTrecho(t) {
+  const pm = Object.keys(t.ifc_por_modelo || {});
+  const ms = S.proj.ifc?.modelos || [];
+  if (ms.length < 2 || !pm.length) return '';
+  return ' · ' + (pm.length > 1 ? 'nos arquivos ' : 'no arquivo ') + pm.map(id => esc(ms.find(m => m.id === id)?.nome || id)).join(' + ');
+}
+
 // ---------------------------------------------------------------- importações
 async function enviarArquivo(rota, arq, extra = {}) {
   await flush();
   const fd = new FormData();
-  if (arq) fd.append('arquivo', arq);
+  const lista = [].concat(arq || []);
+  lista.forEach(a => fd.append('arquivo', a));
   Object.entries(extra).forEach(([k, v]) => fd.append(k, v));
-  aviso('Processando ' + (arq?.name || '') + '…', false, 120000);
+  aviso('Processando ' + (lista.length > 1 ? `${lista.length} arquivos` : (lista[0]?.name || '')) + '…', false, 600000);
   const d = await api('POST', `/api/projetos/${S.pid}/${rota}`, fd, true);
   $('#aviso').hidden = true;
   aplicarEstado(d); S.vinculos = null; S.viewerUrl = rota === 'ifc' ? null : S.viewerUrl;
@@ -786,10 +838,14 @@ function listaHtml(t, lst, max = 40) {
   if (!lst || !lst.length) return '';
   return `<p><b>${t} (${lst.length}):</b> ${lst.slice(0, max).map(x => `<span class="chip">${esc(typeof x === 'string' ? x : JSON.stringify(x))}</span>`).join('')}${lst.length > max ? ' …' : ''}</p>`;
 }
-async function importarIfc(arq) {
-  const d = await enviarArquivo('ifc', arq);
+async function importarIfc(arqs, extra = {}) {
+  const d = await enviarArquivo('ifc', arqs, extra);
   const r = d.relatorio_ifc, dg = d.projeto.ifc.diagnostico;
-  modal(`<h2>IFC importado</h2><p>${esc(arq?.name || 'Releitura')} — ${Object.entries(dg.contagem || {}).map(([k, v]) => `${esc(k)}: ${v}`).join(', ')}; ${dg.n_conexoes} conexões.</p>
+  const ms = d.projeto.ifc.modelos || [];
+  const enviados = new Set((r.arquivos || []).map(a => a.arquivo));
+  modal(`<h2>${enviados.size > 1 ? `${enviados.size} arquivos IFC importados` : 'IFC importado'}</h2>
+    ${tabelaModelos(ms.filter(m => enviados.has(m.nome)), false)}
+    <p>O projeto tem agora ${ms.length} ${ms.length > 1 ? 'arquivos IFC' : 'arquivo IFC'}, com ${Object.entries(dg.contagem || {}).map(([k, v]) => `${esc(k)}: ${v}`).join(', ')}; ${dg.n_conexoes} conexões.</p>
     ${listaHtml('Trechos novos', r.novos)}${listaHtml('Trechos atualizados', r.atualizados)}${listaHtml('Trechos que sumiram do IFC', r.ausentes)}
     ${(dg.avisos || []).length ? `<h3>Avisos</h3><ul class="lista-av">${dg.avisos.slice(0, 15).map(a => `<li class="aviso-linha">${esc(a)}</li>`).join('')}</ul>` : ''}
     <p class="muted">Confira na aba IFC / Mapeamento se a TAG e as larguras foram lidas do campo certo.</p>
@@ -833,7 +889,17 @@ const ACOES = {
   'novo': novoProjeto,
   'fechar-modal': fecharModal,
   'ir-aba': el => { fecharModal(); S.aba = el.dataset.aba; render(); },
-  'imp-ifc': () => $('#arq-ifc').click(),
+  'imp-ifc': () => { S.substituirIfc = null; $('#arq-ifc').click(); },
+  'ifc-subst': el => { S.substituirIfc = el.dataset.mid; $('#arq-ifc').click(); },
+  'ifc-remover': async el => {
+    const m = (S.proj.ifc?.modelos || []).find(x => x.id === el.dataset.mid);
+    if (!m || !confirm(`Tirar "${m.nome}" do projeto?\n\nOs trechos que só existem nesse arquivo ficam marcados como ausentes; cabos e rotas não são apagados.`)) return;
+    await flush();
+    const d = await api('DELETE', `/api/projetos/${S.pid}/ifc/${encodeURIComponent(m.id)}`);
+    aplicarEstado(d); S.viewerUrl = null; render();
+    const n = d.relatorio_remocao.ausentes.length;
+    aviso(`"${m.nome}" removido.` + (n ? ` ${n} trechos ficaram ausentes do modelo.` : ''), false, 7000);
+  },
   'imp-planilha': () => $('#arq-planilha').click(),
   'imp-lista': () => $('#arq-lista').click(),
   'novo-trecho': () => {
@@ -880,7 +946,73 @@ const ACOES = {
     c.rota = (c.rota || []).filter(x => { const a = idx.get(norm(x)); return !a || (a.id !== uid && !(a.tipo === 'trecho' && a.id === t)); });
     salvar();
   },
-  'novo-cabo': () => { const tag = (prompt('TAG do cabo:') || '').trim(); if (!tag) return; if (S.proj.cabos.some(c => norm(c.tag) === norm(tag))) return aviso('Já existe.', true); novoCabo(tag); S.filtroC = ''; salvar(); render(); },
+  'novo-cabo': () => abrirCadastro(),
+  'cad-op': el => { const k = el.dataset.k, v = el.dataset.v; if (S.cad.form === 'item') S.cad.form = null; S.cad[k] = String(S.cad[k]) === v ? null : (k === 'n' || k === 's' ? numOu(v) : v); S.cad.sel = null; renderCad(); },
+  'cad-sel': el => { S.cad.sel = +el.dataset.i; renderCad(); },
+  'tipo-del': el => {
+    const t = tiposCabo()[+el.dataset.i], usado = S.proj.cabos.filter(c => norm(c.aplicacao) === norm(t.codigo)).length;
+    if (!confirm(`Excluir o tipo ${t.nome} (${t.codigo})?` + (usado ? `
+
+${usado} cabos usam esse tipo; eles continuam, mas deixam de ser checados na segregação.` : ''))) return;
+    S.proj.premissas.tipos_cabo = tiposCabo().filter((_, k) => k !== +el.dataset.i); salvar(); render();
+  },
+  'cad-novo-tipo': () => { S.cad.form = S.cad.form === 'tipo' ? null : 'tipo'; renderCad('nt-nome'); },
+  'cad-form-fechar': () => { S.cad.form = null; renderCad(); },
+  'cad-tipo-ok': () => {
+    const t = S.cad.nt, nome = t.nome.trim(), cod = t.codigo.trim().toUpperCase().replace(/\s+/g, '');
+    if (!nome) { aviso('Dê um nome ao tipo (ex.: Fibra óptica).', true); return $('#nt-nome')?.focus(); }
+    if (!/^[A-Z][A-Z0-9()]{0,11}$/.test(cod)) { aviso('Código: letras e números, começando por letra (ex.: FO).', true); return $('#nt-codigo')?.focus(); }
+    if (/^(MT|BT|CT|INST)/.test(cod)) { aviso('Os códigos que começam com MT, BT, CT e INST já são de Força, Controle e Instrumentação.', true); return $('#nt-codigo')?.focus(); }
+    if (tiposCabo().some(x => x.codigo.toUpperCase() === cod)) { aviso(`Já existe o tipo ${cod}.`, true); return $('#nt-codigo')?.focus(); }
+    S.proj.premissas.tipos_cabo = [...tiposCabo(), { codigo: cod, nome, familia: t.familia }];
+    salvar();
+    Object.assign(S.cad, { form: null, nt: { nome: '', codigo: '', familia: 'INST' }, fam: 'X:' + cod, tens: null, vari: null, n: null, s: null, sel: null });
+    renderCad();
+    aviso(`Tipo ${nome} (${cod}) criado. Agora cadastre o cabo dele no catálogo.`, false, 6000);
+  },
+  'cad-novo-item': el => {
+    const c = S.cad;
+    if (!c.fam) return aviso('Escolha antes o tipo do cabo (ou crie um).', true);
+    const vs = VARIANTES[c.fam];
+    c.nv = { tens: c.tens && !/^Não informada/.test(c.tens) ? c.tens : '', vari: c.vari || (vs ? vs[0] : ''), n: c.n ?? '', s: c.s ?? '',
+      marca: '', ref: '', d: c.d || '', peso: '', dc: '' };
+    c.form = 'item'; renderCad(el?.dataset?.foco || 'nv-tens');
+  },
+  'cad-item-ok': () => {
+    const c = S.cad, nv = c.nv, cod = codigoNovo(c);
+    const d = numOu(nv.d), peso = numOu(nv.peso), dc = numOu(nv.dc);
+    if (!cod) { aviso('Informe o nº de condutores e a seção.', true); return $(vazio(nv.n) ? '#nv-n' : '#nv-s')?.focus(); }
+    if (!(d > 0)) { aviso('Informe o diâmetro externo do cabo.', true); return $('#nv-d')?.focus(); }
+    if (!(peso > 0)) { aviso('Informe o peso do cabo em kg/km.', true); return $('#nv-peso')?.focus(); }
+    if (dc && dc >= d) { aviso('O Ø do condutor deve ser menor que o Ø externo.', true); return $('#nv-dc')?.focus(); }
+    const marca = nv.marca.trim(), ref = nv.ref.trim() || (marca ? '' : 'Genérico');
+    const igual = S.proj.catalogo.findIndex(x => norm(x.codigo) === norm(cod) && norm(rotuloItem(x)) === norm([marca, ref].filter(Boolean).join(' ')));
+    if (igual >= 0) { aviso(`${cod} ${[marca, ref].filter(Boolean).join(' ')} já está no catálogo; foi escolhido.`, false, 6000); }
+    else {
+      const tens = nv.tens.trim().replace(/\s*(k?V)$/i, ' $1');
+      S.proj.catalogo.push({ codigo: cod, d_condutor: dc || null, d_externo: d, peso_kg_km: peso, marca, referencia: ref,
+        tensao_isolamento: tens || null, ...(c.fam === 'F' ? { condutor: nv.vari } : {}), padrao: false, fonte: 'Cadastro manual' });
+      salvar();
+    }
+    const i = igual >= 0 ? igual : S.proj.catalogo.length - 1, f = infoItem(S.proj.catalogo[i]);
+    Object.assign(c, { form: null, nv: null, tens: f.tens, vari: f.vari, n: f.n, s: f.s, sel: i, d: '' });
+    renderCad('cad-qtd');
+  },
+  'cad-mont': el => { S.cad.mont = el.dataset.v; renderCad(); },
+  'cad-ok': () => {
+    const c = S.cad, tag = c.tag.trim();
+    if (!tag) { aviso('Informe a TAG do cabo.', true); return $('#cad-tag')?.focus(); }
+    if (S.proj.cabos.some(x => norm(x.tag) === norm(tag))) { aviso(`Já existe um cabo com a TAG ${tag}.`, true); return $('#cad-tag')?.focus(); }
+    const it = c.sel !== null ? S.proj.catalogo[c.sel] : null;
+    if (!it) return aviso('Escolha um cabo na lista do catálogo.', true);
+    const f = infoItem(it);
+    const variasRefs = S.proj.catalogo.filter(x => norm(x.codigo) === norm(it.codigo)).length > 1;
+    Object.assign(novoCabo(tag), { aplicacao: f.pre, n_condutores: f.n, secao: f.s, n_cabos: Math.max(1, Math.round(numOu(c.qtd, 1))),
+      montagem: c.mont, origem: c.origem.trim(), destino: c.destino.trim(), referencia: variasRefs ? rotuloItem(it) : '',
+      tensao: it.marca && it.tensao_isolamento ? it.tensao_isolamento : '' });
+    fecharModal(); S.cad = null; S.filtroC = ''; salvar(); render();
+    aviso(`Cabo ${tag} cadastrado. Defina a rota clicando em "(definir rota)" na tabela.`, false, 6000);
+  },
   'del-cabo': el => { const c = S.proj.cabos[+el.dataset.i]; if (!confirm('Excluir o cabo ' + c.tag + '?')) return; S.proj.cabos.splice(+el.dataset.i, 1); salvar(); render(); },
   'rota': el => abrirRota(el.dataset.tag),
   'rota-sobe': el => { const i = +el.dataset.i, r = S.rotaEd.rota; if (i > 0) [r[i - 1], r[i]] = [r[i], r[i - 1]]; desenharRota(); },
@@ -975,6 +1107,165 @@ function novoCabo(tag) {
   S.proj.cabos.push(c); return c;
 }
 
+// ---------------------------------------------------------------- cadastro de cabo guiado: tipo → tensão → formação, filtrando o catálogo
+const NOMES_TIPO = { F: 'Força', C: 'Controle', I: 'Instrumentação' };
+const ORDEM_CAD = ['fam', 'tens', 'vari', 'n', 's'];
+// tipos criados pelo usuário (premissas.tipos_cabo): { codigo: 'FO', nome: 'Fibra óptica', familia: 'INST' | 'CONTROLE' | 'FORCA' | '' }
+const FAM_SEG = [['INST', 'Instrumentação'], ['CONTROLE', 'Controle'], ['FORCA', 'Força'], ['', 'Nenhuma (passa em qualquer leito)']];
+const tiposCabo = () => S.proj.premissas.tipos_cabo || [];
+const nomeTipo = v => NOMES_TIPO[v] || tiposCabo().find(t => 'X:' + t.codigo === v)?.nome || String(v).replace(/^X:/, '');
+const ordemTipo = v => { const i = 'FCI'.indexOf(v); return i < 0 ? 3 : i; };
+const numBr = v => String(v).replace('.', ',');
+const VARIANTES = { F: ['Cobre', 'Alumínio'], C: ['Sem blindagem', 'Blindado'], I: ['Pares', 'Ternas'] };
+// lê do código do catálogo o tipo, a tensão e a formação ("MT8,7/15-1X3x120", "CTBL-1x4x2,5"…)
+function infoItem(it) {
+  const m = /^(.*)-\d+[xX](\d+)[xX]([\d.,]+)$/.exec(String(it.codigo || '').trim());
+  if (!m) return null;
+  const pre = m[1].toUpperCase(), n = +m[2], s = numOu(m[3]);
+  let fam, tens = '', vari = '';
+  if (pre.startsWith('MT')) {
+    fam = 'F'; const al = pre.startsWith('MTAL'); vari = al ? 'Alumínio' : 'Cobre';
+    tens = pre.slice(al ? 4 : 2).replace(/^(\d+),(\d+)$/, '$1/$2') + ' kV';
+  } else if (pre === 'BT') { fam = 'F'; vari = 'Cobre'; }
+  else if (pre.startsWith('CT')) { fam = 'C'; vari = pre === 'CTBL' ? 'Blindado' : 'Sem blindagem'; }
+  else if (pre.startsWith('INST')) { fam = 'I'; vari = pre.includes('(T)') ? 'Ternas' : 'Pares'; }
+  else { const tp = tiposCabo().find(t => String(t.codigo).toUpperCase() === pre); if (!tp) return null; fam = 'X:' + tp.codigo; }
+  if (!tens) tens = it.tensao_isolamento ? String(it.tensao_isolamento).trim().replace(/\s*(k?V)$/i, ' $1')
+    : it.marca || fam.startsWith('X:') ? 'Não informada' : 'Não informada (planilha)';
+  return { pre, n, s, fam, tens, vari };
+}
+const valTensao = t => { const m = /([\d,]+)\s*(k?V)\s*$/i.exec(t || ''); return m ? numOu(m[1]) * (/k/i.test(m[2]) ? 1000 : 1) : 1e9; };
+function abrirCadastro() {
+  S.cad = { tag: '', origem: '', destino: '', fam: null, tens: null, vari: null, n: null, s: null, d: '', qtd: 1, mont: 'L', sel: null,
+    form: null, nt: { nome: '', codigo: '', familia: 'INST' }, nv: null };
+  renderCad('cad-tag');
+}
+function cadFiltra(lista, ate) {
+  const c = S.cad, ks = ORDEM_CAD.slice(0, ate ? ORDEM_CAD.indexOf(ate) : ORDEM_CAD.length);
+  return lista.filter(x => ks.every(k => vazio(c[k]) || String(x[k]) === String(c[k])));
+}
+const ICONE_MONT = {
+  L: '<svg width="34" height="12" viewBox="0 0 34 12" aria-hidden="true"><circle cx="6" cy="6" r="5"/><circle cx="17" cy="6" r="5"/><circle cx="28" cy="6" r="5"/></svg>',
+  T: '<svg width="24" height="20" viewBox="0 0 24 20" aria-hidden="true"><circle cx="6.5" cy="14.5" r="5"/><circle cx="17.5" cy="14.5" r="5"/><circle cx="12" cy="5" r="5"/></svg>',
+};
+function formTipo(c) {
+  const t = c.nt;
+  return `<div class="cad-form"><h3>Novo tipo de cabo</h3>
+    <div class="cad-topo">
+      <label>Nome<input id="nt-nome" value="${esc(t.nome)}" placeholder="ex.: Fibra óptica"></label>
+      <label>Código<input id="nt-codigo" value="${esc(t.codigo)}" maxlength="12" placeholder="ex.: FO"></label>
+      <label>Segregação<select id="nt-familia">${FAM_SEG.map(([v, r]) => `<option value="${v}"${t.familia === v ? ' selected' : ''}>${r}</option>`).join('')}</select></label>
+    </div>
+    <p class="muted">O código vai no começo do código do catálogo (ex.: FO-1x12x0,5) e na coluna Aplicação do cabo.
+    A segregação diz em que leitos ele pode passar: Instrumentação passa em leitos I e C/I, Controle em C e C/I, Força em F/BT/MT.</p>
+    <div class="cad-pe"><span style="flex:1"></span><button class="sec" data-acao="cad-form-fechar">Cancelar</button><button data-acao="cad-tipo-ok">Criar tipo</button></div></div>`;
+}
+function prefixoNovo(fam, nv) {
+  if (fam === 'F') {
+    const m = /([\d.,]+)\s*\/\s*([\d.,]+)\s*kV/i.exec(nv.tens || '');
+    if (m && numOu(m[2]) > 1) return (nv.vari === 'Alumínio' ? 'MTAL' : 'MT') + numBr(numOu(m[1])) + '/' + numBr(numOu(m[2]));
+    return 'BT';
+  }
+  if (fam === 'C') return nv.vari === 'Blindado' ? 'CTBL' : 'CT';
+  if (fam === 'I') return nv.vari === 'Ternas' ? 'INST(T)' : 'INST(P)';
+  return String(fam || '').replace(/^X:/, '');
+}
+function codigoNovo(c) {
+  const nv = c.nv, n = numOu(nv.n), sec = numOu(nv.s);
+  if (!c.fam || !(n > 0) || !(sec > 0)) return '';
+  return `${prefixoNovo(c.fam, nv)}-1x${numBr(n)}x${numBr(sec)}`;
+}
+function formItem(c) {
+  const nv = c.nv, vs = VARIANTES[c.fam];
+  const nomeN = c.fam === 'I' ? (nv.vari === 'Ternas' ? 'Nº de ternas' : 'Nº de pares') : 'Nº de condutores';
+  const cod = codigoNovo(c);
+  const campo = (id, rot, v, extra = '') => `<label>${rot}<input id="nv-${id}" value="${esc(v ?? '')}" ${extra}></label>`;
+  return `<div class="cad-form"><h3>Cabo novo no catálogo do projeto (${esc(nomeTipo(c.fam))})</h3>
+    <div class="cad-grade">
+      ${campo('tens', 'Tensão de isolamento', nv.tens, `placeholder="${c.fam === 'F' ? 'ex.: 0,6/1 kV ou 8,7/15 kV' : 'ex.: 300/500 V'}"`)}
+      ${vs ? `<label>${{ F: 'Condutor', C: 'Blindagem', I: 'Agrupamento' }[c.fam]}<select id="nv-vari">${vs.map(v => `<option${nv.vari === v ? ' selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}
+      ${campo('n', nomeN, nv.n, 'type="number" min="1" step="1"')}
+      ${campo('s', 'Seção [mm²]', nv.s, 'type="number" min="0" step="any"')}
+      ${campo('marca', 'Marca', nv.marca, 'placeholder="ex.: Prysmian"')}
+      ${campo('ref', 'Referência / linha', nv.ref, 'placeholder="ex.: SINTENAX FLEX"')}
+      ${campo('d', 'Ø externo [mm] *', nv.d, 'type="number" min="0" step="0.1"')}
+      ${campo('peso', 'Peso [kg/km] *', nv.peso, 'type="number" min="0" step="any"')}
+      ${campo('dc', 'Ø do condutor [mm]', nv.dc, 'type="number" min="0" step="0.01" placeholder="opcional"')}
+    </div>
+    <p class="muted">Código no catálogo: <b>${esc(cod || '—')}</b>. * obrigatório: Ø externo dá a largura ocupada e o peso dá a carga.
+    Sem o Ø do condutor, o volume de material combustível do cabo fica em branco.${c.fam === 'F' ? ' Força acima de 1 kV vira média tensão (MT), com espaçamento de 1 diâmetro.' : ''}</p>
+    <div class="cad-pe"><span style="flex:1"></span><button class="sec" data-acao="cad-form-fechar">Cancelar</button><button data-acao="cad-item-ok">Adicionar ao catálogo e escolher</button></div></div>`;
+}
+function renderCad(foco) {
+  const c = S.cad; if (!c) return;
+  const lista = S.proj.catalogo.map((it, i) => { const f = infoItem(it); return f && { it, i, ...f }; }).filter(Boolean);
+  const ops = {};
+  for (const k of ORDEM_CAD) {   // opções de cada etapa = o que sobra com as escolhas anteriores
+    const cont = new Map();
+    for (const x of cadFiltra(lista, k)) cont.set(x[k], (cont.get(x[k]) || 0) + 1);
+    if (k === 'fam') tiposCabo().forEach(t => { if (!cont.has('X:' + t.codigo)) cont.set('X:' + t.codigo, 0); });
+    const o = [...cont.entries()];
+    if (k === 'fam') o.sort((a, b) => ordemTipo(a[0]) - ordemTipo(b[0]) || nomeTipo(a[0]).localeCompare(nomeTipo(b[0])));
+    else if (k === 'tens') o.sort((a, b) => valTensao(a[0]) - valTensao(b[0]));
+    else if (k === 'n' || k === 's') o.sort((a, b) => a[0] - b[0]);
+    else o.sort();
+    if (!vazio(c[k]) && !o.some(([v]) => String(v) === String(c[k]))) c[k] = null;
+    if (k !== 'fam' && c.fam && o.length === 1) c[k] = o[0][0];
+    ops[k] = o;
+  }
+  let res = c.fam ? cadFiltra(lista) : [];
+  const dAlvo = numOu(c.d);
+  if (dAlvo > 0) res = res.filter(x => !vazio(x.it.d_externo) && Math.abs(x.it.d_externo - dAlvo) <= Math.max(1, dAlvo * 0.1))
+    .sort((a, b) => Math.abs(a.it.d_externo - dAlvo) - Math.abs(b.it.d_externo - dAlvo));
+  else res.sort((a, b) => a.n - b.n || a.s - b.s || rotuloItem(a.it).localeCompare(rotuloItem(b.it)));
+  if (res.length === 1) c.sel = res[0].i;
+  if (c.sel !== null && !res.some(x => x.i === c.sel)) c.sel = null;
+
+  const botoes = (k, fmtV = v => v, extra = '') => `<div class="ops">${ops[k].map(([v, q]) => `<button type="button" class="op" data-acao="cad-op" data-k="${k}" data-v="${esc(v)}"
+    aria-pressed="${String(c[k]) === String(v)}">${esc(fmtV(v))}<small>${q}</small></button>`).join('')}${extra}</div>`;
+  const maisNovo = (campo, txt) => `<button type="button" class="op novo" data-acao="cad-novo-item" data-foco="nv-${campo}" title="Cadastrar no catálogo um cabo com outro valor">${txt}</button>`;
+  const nomeVari = { F: 'Condutor', C: 'Blindagem', I: 'Agrupamento' }[c.fam];
+  const nomeN = c.fam === 'I' ? (c.vari === 'Ternas' ? 'Nº de ternas' : 'Nº de pares') : 'Nº de condutores';
+  const sel = c.sel !== null ? S.proj.catalogo[c.sel] : null;
+  const MAX = 60;
+  const linhas = res.slice(0, MAX).map(x => `<tr data-acao="cad-sel" data-i="${x.i}" class="${x.i === c.sel ? 'sel' : ''}">
+    <td>${esc(x.it.codigo)}</td><td>${esc(formacaoTxt(x.it.codigo))}</td><td>${esc(rotuloItem(x.it))}</td><td>${esc(x.tens)}</td>
+    <td class="num">${fmt(x.it.d_externo, 1)}</td><td class="num">${fmt(x.it.peso_kg_km, 0)}</td></tr>`).join('');
+  modal(`<h2>Cadastrar cabo</h2>
+  <div class="cad">
+    <div class="cad-topo">
+      <label>TAG do cabo<input id="cad-tag" value="${esc(c.tag)}" placeholder="ex.: F-101-PT-01"></label>
+      <label>Origem<input id="cad-ori" value="${esc(c.origem)}" placeholder="opcional"></label>
+      <label>Destino<input id="cad-des" value="${esc(c.destino)}" placeholder="opcional"></label>
+    </div>
+    <div class="cad-linha"><label><b>1.</b> Tipo</label>${botoes('fam', nomeTipo, `<button type="button" class="op novo" data-acao="cad-novo-tipo" aria-pressed="${c.form === 'tipo'}">+ Outro tipo</button>`)}</div>
+    ${c.form === 'tipo' ? formTipo(c) : ''}
+    ${!c.fam ? '<p class="muted" style="margin:0">Escolha o tipo para ver as opções do catálogo. Cada escolha filtra as próximas; clique de novo numa opção para desmarcá-la. Se o cabo não estiver no catálogo, use os botões "+".</p>' : `
+    <div class="cad-linha"><label><b>2.</b> Tensão de isolamento</label>${botoes('tens', v => v, maisNovo('tens', '+ outra'))}</div>
+    ${ops.vari.length > 1 || (ops.vari.length === 1 && ops.vari[0][0]) ? `<div class="cad-linha"><label>${nomeVari}</label>${botoes('vari')}</div>` : ''}
+    <div class="cad-linha"><label><b>3.</b> ${nomeN}</label>${botoes('n', v => v, maisNovo('n', '+ outro'))}</div>
+    <div class="cad-linha"><label><b>4.</b> Seção [mm²]</label>${botoes('s', numBr, maisNovo('s', '+ outra'))}</div>
+    <div class="cad-linha"><label>Ø externo [mm]</label><div><input id="cad-d" type="number" step="0.1" min="0" value="${esc(c.d)}" placeholder="opcional" style="width:110px">
+      <span class="muted">mostra os cabos com diâmetro próximo (± 10 %), do mais parecido ao menos</span></div></div>
+    <div>
+      <div class="cad-cont"><b>${res.length}</b> ${res.length === 1 ? 'cabo encontrado' : 'cabos encontrados'} no catálogo${res.length > MAX ? `; mostrando ${MAX}, escolha mais filtros` : ''}${res.length > 1 ? '. Clique em um para escolher.' : ''}</div>
+      ${c.form === 'item' ? formItem(c) : res.length ? `<div class="cad-res"><table class="t"><thead><tr><th>Código</th><th>Formação</th><th>Marca / referência</th><th>Tensão</th><th class="num">Ø ext [mm]</th><th class="num">Peso [kg/km]</th></tr></thead>
+        <tbody>${linhas}</tbody></table></div>` : `<p class="aviso-linha">Nenhum cabo do catálogo com essas escolhas. Desmarque uma opção ou cadastre o cabo que você vai usar.</p>`}
+      ${c.form !== 'item' ? `<p style="margin:6px 0 0"><button class="sec peq" data-acao="cad-novo-item">+ Cabo que não está no catálogo…</button></p>` : ''}
+    </div>
+    <div class="cad-linha"><label>Quantidade no circuito</label><div><input id="cad-qtd" type="number" min="1" step="1" value="${esc(c.qtd)}" style="width:80px">
+      <span class="muted">nº de cabos iguais que seguem juntos (ex.: 3 unipolares de uma fase cada)</span></div></div>
+    <div class="cad-linha"><label>Montagem no leito</label><div>
+      <div class="ops"><button type="button" class="op mont" data-acao="cad-mont" data-v="L" aria-pressed="${c.mont === 'L'}">${ICONE_MONT.L}Lado a lado</button>
+      <button type="button" class="op mont" data-acao="cad-mont" data-v="T" aria-pressed="${c.mont === 'T'}">${ICONE_MONT.T}Trifólio</button></div>
+      <p class="muted" style="margin:5px 0 0">Lado a lado: cada cabo ocupa 1 diâmetro na largura do leito. Trifólio: 3 cabos de 1 condutor amarrados em triângulo,
+      ocupam 2 diâmetros a cada 3 cabos; é o usual em força e média tensão com cabos unipolares.</p></div></div>`}
+    <div class="cad-pe"><span class="muted" style="flex:1">${sel ? `Escolhido: <b>${esc(sel.codigo)}</b>, ${esc(rotuloItem(sel))}${vazio(sel.d_externo) ? '' : `, Ø ${fmt(sel.d_externo, 1)} mm`}` : 'Nenhum cabo escolhido ainda.'}</span>
+      <button class="sec" data-acao="fechar-modal">Cancelar</button><button data-acao="cad-ok">Cadastrar cabo</button></div>
+  </div>`);
+  if (foco) { const el = $('#' + foco); if (el) { el.focus(); try { const n = el.value.length; el.setSelectionRange(n, n); } catch { /* number */ } } }
+}
+
 document.addEventListener('click', async e => {
   const ir = e.target.closest('[data-ir-trecho]');
   if (ir) { S.aba = 'trechos'; S.selTrecho = ir.dataset.irTrecho; S.filtroT = ''; S.filtroStT = ''; fecharModal(); render(); return; }
@@ -1007,6 +1298,18 @@ document.addEventListener('input', e => {
   const filtros = { 'filtro-trechos': 'filtroT', 'filtro-cabos': 'filtroC', 'filtro-cat': 'filtroCat' };
   if (filtros[id]) { S[filtros[id]] = e.target.value; clearTimeout(S.tFiltro); S.tFiltro = setTimeout(render, 200); }
   if (id === 'perfil-json') S.perfilEd = e.target.value;
+  const cad = { 'cad-tag': 'tag', 'cad-ori': 'origem', 'cad-des': 'destino', 'cad-qtd': 'qtd', 'cad-d': 'd' };
+  if (S.cad && /^n[tv]-/.test(id)) {
+    const grupo = id[1] === 't' ? S.cad.nt : S.cad.nv, k = id.slice(3);
+    if (grupo) grupo[k] = e.target.value;
+    if (id === 'nv-vari' || id === 'nv-tens' || id === 'nv-n' || id === 'nv-s') {   // atualiza o código mostrado
+      const el = document.querySelector('.cad-form .muted b'); if (el) el.textContent = codigoNovo(S.cad) || '—';
+    }
+  }
+  if (cad[id] && S.cad) {
+    S.cad[cad[id]] = e.target.value;
+    if (id === 'cad-d') { clearTimeout(S.tCad); S.tCad = setTimeout(() => renderCad('cad-d'), 300); }
+  }
 });
 document.addEventListener('change', e => {
   const id = e.target.id;
@@ -1016,7 +1319,14 @@ document.addEventListener('change', e => {
   if (id === 'modo3d') { S.modo3d = e.target.value; RENDER.modelo(); }
   if (id === 'ctx3d') { S.contexto3d = e.target.checked; RENDER.modelo(); }
   if (id === 'sel-projeto') abrirProjeto(e.target.value).catch(err => aviso(err.message, true));
-  const arqs = { 'arq-ifc': importarIfc, 'arq-planilha': importarPlanilha, 'arq-lista': importarLista };
+  if (id === 'arq-ifc' && e.target.files.length) {
+    if (!S.proj) { aviso('Crie ou abra um projeto primeiro.', true); e.target.value = ''; return; }
+    const fs = [...e.target.files], sub = S.substituirIfc; e.target.value = ''; S.substituirIfc = null;
+    importarIfc(sub ? fs.slice(0, 1) : fs, sub ? { substituir: sub } : {})
+      .catch(err => { $('#aviso').hidden = true; aviso(err.message, true, 10000); });
+    return;
+  }
+  const arqs = { 'arq-planilha': importarPlanilha, 'arq-lista': importarLista };
   if (arqs[id] && e.target.files[0]) {
     if (!S.proj) { aviso('Crie ou abra um projeto primeiro.', true); e.target.value = ''; return; }
     const f = e.target.files[0]; e.target.value = '';

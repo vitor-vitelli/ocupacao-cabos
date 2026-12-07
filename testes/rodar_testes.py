@@ -84,7 +84,34 @@ def catalogo_marcas_e_referencias():
     leg = ItemCatalogo("CT-1x4x1,5", 1.5, 9.0, 120)
     pry = ItemCatalogo("CT-1x4x1,5", 1.5, 9.9, 145, "Prysmian", "SINTENAX CTL FLEX")
     cat = Catalogo([pry, leg])
-    assert cat.buscar("CT", 4, 1.5) is leg                                   # sem escolha: planilha
+    assert cat.buscar("CT", 4, 1.5) is pry                                   # sem escolha: fabricante
+    assert Catalogo([pry, leg], preferir_fabricante=False).buscar("CT", 4, 1.5) is leg   # opção "planilha"
+    assert Catalogo([leg]).buscar("CT", 4, 1.5) is leg                       # fabricante não tem: planilha
+    # vários fabricantes com tensões diferentes: a tensão não é suposta
+    a = ItemCatalogo("BT-1x1x2,5", 2, 5.0, 30, "Prysmian", "CORDPLAST", tensao="300/500V")
+    b = ItemCatalogo("BT-1x1x2,5", 2, 6.0, 40, "Prysmian", "G7", tensao="0,6/1kV")
+    c3 = Catalogo([leg, a, b])
+    assert c3.buscar("BT", 1, 2.5) is a                                   # 1º de fabricante do catálogo
+    assert c3.buscar("BT", 1, 2.5, tensao="0,6/1 kV") is b                # tensão do cabo decide
+    assert c3.buscar("BT", 1, 2.5, tensao="450/750V") is None
+    assert c3.tensoes("BT-1X1X2,5") == ["0,6/1kV", "300/500V"]
+    cb = Cabo("B1", "BT", 2.5, 1, 1, "L", tensao="450/750V")
+    cb.resolver(c3)
+    assert cb.erro and "450/750V" in cb.erro and "0,6/1kV" in cb.erro
+    # no projeto: aviso de tensão não definida e premissa "tensão dos cabos de BT"
+    proj = modelo.novo_projeto("t")
+    proj["catalogo"] = [{"codigo": "BT-1x1x2,5", "d_condutor": 2, "d_externo": 5.0, "peso_kg_km": 30, "marca": "Prysmian",
+                         "referencia": "CORDPLAST", "tensao_isolamento": "300/500V"},
+                        {"codigo": "BT-1x1x2,5", "d_condutor": 2, "d_externo": 6.0, "peso_kg_km": 40, "marca": "Prysmian",
+                         "referencia": "G7", "tensao_isolamento": "0,6/1kV"}]
+    proj["cabos"] = [{"tag": "X", "aplicacao": "BT", "n_condutores": 1, "secao": 2.5, "n_cabos": 1, "montagem": "L"}]
+    r = modelo.calcular(proj)
+    assert r["cabos"]["X"]["tensao_indefinida"] and r["resumo"]["cabos_tensao_indefinida"] == 1
+    proj["premissas"]["tensao_bt"] = "0,6/1kV"
+    r = modelo.calcular(proj)
+    assert not r["cabos"]["X"]["tensao_indefinida"] and r["cabos"]["X"]["d_externo"] == 6.0
+    proj["cabos"][0]["tensao"] = "300/500V"                               # o cabo manda sobre a premissa
+    assert modelo.calcular(proj)["cabos"]["X"]["d_externo"] == 5.0
     assert cat.buscar("CT", 4, 1.5, "prysmian sintenax ctl flex") is pry     # escolhida pelo cabo
     assert cat.buscar("CT", 4, 1.5, "Outra") is None
     pry.padrao = True
@@ -110,6 +137,7 @@ def planilhas_legadas_reproduzidas_pelo_projeto():
     for arq in PLANILHAS:
         leg = carregar(arq)
         proj = modelo.novo_projeto("t")
+        proj["premissas"]["catalogo_preferido"] = "planilha"   # reproduz as planilhas com os cabos delas
         importar_para_projeto(proj, arq)
         res = modelo.calcular(proj)
         dif, total = [], 0
@@ -206,6 +234,140 @@ def fluxo_ifc_planilha_rota_exportacao():
     relatorio.excel(proj, res, os.path.join(TMP, "r.xlsx"))
     relatorio.pdf(proj, res, os.path.join(TMP, "r.pdf"))
     assert os.path.getsize(os.path.join(TMP, "r.pdf")) > 5000
+
+
+def _dividir_ifc(origem, destinos):
+    """Divide o IFC de exemplo em dois arquivos (metade oeste / leste pelos elementos de leito/suporte),
+    como se o projeto viesse separado por área (CW)."""
+    import ifcopenshell
+    import ifcopenshell.api
+    import ifcopenshell.util.placement as up
+    import ifcopenshell.util.system as us
+    import numpy as np
+    classes = ("IfcFlowSegment", "IfcFlowFitting", "IfcBuildingElementProxy")
+    f0 = ifcopenshell.open(origem)
+    xs = {e.GlobalId: up.get_local_placement(e.ObjectPlacement)[0, 3] for c in classes for e in f0.by_type(c)
+          if e.ObjectPlacement}
+    med = float(np.median(list(xs.values())))
+    for lado, dest in enumerate(destinos):
+        f = ifcopenshell.open(origem)
+        for g, x in xs.items():
+            if (x < med) == (lado == 0):
+                continue
+            e = f.by_guid(g)
+            for p in us.get_ports(e):
+                ifcopenshell.api.run("root.remove_product", f, product=p)
+            ifcopenshell.api.run("root.remove_product", f, product=e)
+        f.write(dest)
+
+
+@teste
+def varios_ifcs_no_mesmo_projeto():
+    a, b = os.path.join(TMP, "CW-A.ifc"), os.path.join(TMP, "CW-B.ifc")
+    _dividir_ifc(IFC, (a, b))
+    inteiro = modelo.novo_projeto("inteiro")
+    modelo.aplicar_leitura_ifc(inteiro, ler_ifc(IFC), "modelo.ifc", None)
+    proj = modelo.novo_projeto("dividido")
+    la = ler_ifc(a)
+    modelo.aplicar_leitura_ifc(proj, la, "modelos/cw-a.ifc", None, modelo_id="cw-a", nome="CW-A.ifc")
+    rb = modelo.aplicar_leitura_ifc(proj, ler_ifc(b), "modelos/cw-b.ifc", None, modelo_id="cw-b", nome="CW-B.ifc")
+    ifc = proj["ifc"]
+    assert [m["id"] for m in ifc["modelos"]] == ["cw-a", "cw-b"]
+    assert len(ifc["elementos"]) == len(inteiro["ifc"]["elementos"])
+    # mesmos trechos e mesmos comprimentos que o arquivo inteiro (trechos na divisa são somados)
+    ti = {t["id"]: t for t in inteiro["trechos"]}
+    td = {t["id"]: t for t in proj["trechos"]}
+    assert set(ti) == set(td), set(ti) ^ set(td)
+    for k in ti:
+        assert abs(ti[k]["comprimento"] - td[k]["comprimento"]) < 0.01, (k, ti[k]["comprimento"], td[k]["comprimento"])
+        assert sorted(ti[k]["ifc_guids"]) == sorted(td[k]["ifc_guids"]), k
+    na_divisa = [t["id"] for t in proj["trechos"] if len(t.get("ifc_por_modelo") or {}) > 1]
+    assert na_divisa, "a divisão deveria cortar algum trecho"
+    assert ifc["modelos"][0]["ligacoes_entre_arquivos"] == ifc["modelos"][1]["ligacoes_entre_arquivos"] > 0
+    for k in na_divisa:   # ligado de volta pela divisa: não vira duas partes
+        assert td[k]["partes"] == ti[k]["partes"], (k, td[k]["partes"], ti[k]["partes"])
+    # a rota que existe no arquivo inteiro existe no projeto dividido
+    r1 = roteamento.rota_automatica(inteiro, "LT C/I-305(800)", "LT C/I-311(400)", "INST(P)")
+    r2 = roteamento.rota_automatica(proj, "LT C/I-305(800)", "LT C/I-311(400)", "INST(P)")
+    assert r1["ok"] and r2["ok"] and r1["rota"] == r2["rota"], (r1, r2)
+    # reimportar o mesmo arquivo não duplica nada
+    modelo.aplicar_leitura_ifc(proj, la, "modelos/cw-a.ifc", None, modelo_id="cw-a", nome="CW-A.ifc")
+    assert len(proj["ifc"]["elementos"]) == len(inteiro["ifc"]["elementos"])
+    assert len(proj["ifc"]["conexoes"]) == len({tuple(c) for c in proj["ifc"]["conexoes"]})
+    # tirar um arquivo: o que só existia nele fica ausente; o que está na divisa perde só a parte dele
+    so_b = [t["id"] for t in proj["trechos"] if list(t.get("ifc_por_modelo") or {}) == ["cw-b"]]
+    rem = modelo.remover_modelo_ifc(proj, "cw-b")
+    assert sorted(rem["ausentes"]) == sorted(so_b)
+    td = {t["id"]: t for t in proj["trechos"]}
+    for k in na_divisa:
+        assert td[k]["ifc_guids"] and td[k]["comprimento"] < ti[k]["comprimento"]
+    assert [m["id"] for m in proj["ifc"]["modelos"]] == ["cw-a"]
+    # projeto antigo (um IFC só) é convertido ao abrir
+    velho = modelo.novo_projeto("velho")
+    modelo.aplicar_leitura_ifc(velho, ler_ifc(IFC), "modelo.ifc", None)
+    velho["ifc"].pop("modelos")
+    for t in velho["trechos"]:
+        t.pop("ifc_por_modelo", None)
+    for e in velho["ifc"]["elementos"]:
+        e.pop("modelo", None)
+    modelo.normalizar_ifc(velho)
+    assert velho["ifc"]["modelos"][0]["id"] == "modelo" and all(e["modelo"] == "modelo" for e in velho["ifc"]["elementos"])
+    # um IFC atualizado por arquivo
+    res = modelo.calcular(inteiro)
+    proj2 = modelo.novo_projeto("dividido2")
+    modelo.aplicar_leitura_ifc(proj2, ler_ifc(a), "a.ifc", None, modelo_id="cw-a")
+    modelo.aplicar_leitura_ifc(proj2, ler_ifc(b), "b.ifc", None, modelo_id="cw-b")
+    res2 = modelo.calcular(proj2)
+    ia = ifc_escrita.exportar(proj2, res2, a, os.path.join(TMP, "a-out.ifc"))
+    ib = ifc_escrita.exportar(proj2, res2, b, os.path.join(TMP, "b-out.ifc"))
+    i0 = ifc_escrita.exportar(inteiro, res, IFC, os.path.join(TMP, "i-out.ifc"))
+    assert ia["elementos_com_pset"] + ib["elementos_com_pset"] == i0["elementos_com_pset"], (ia, ib, i0)
+
+
+@teste
+def memoria_em_word():
+    import xml.dom.minidom
+    import zipfile
+    proj = modelo.novo_projeto("word")
+    cwa03 = next(a for a in PLANILHAS if "CWA-03" in a)
+    importar_para_projeto(proj, cwa03)
+    res = modelo.calcular(proj)
+    out = relatorio.docx(proj, res, os.path.join(TMP, "memoria.docx"))
+    with zipfile.ZipFile(out) as z:
+        for n in z.namelist():
+            if n.endswith(".xml") or n.endswith(".rels"):
+                xml.dom.minidom.parseString(z.read(n))   # XML bem formado
+        doc = z.read("word/document.xml").decode("utf-8")
+    assert "MEMÓRIA DE CÁLCULO" in doc and "MEMÓRIA POR TRECHO" in doc
+    u = next(u for u in res["unidades"].values() if u["n_cabos"])
+    assert u["id"] in doc
+    # PDF e Word saem do mesmo conteúdo
+    assert relatorio.memoria_html(proj, res).count("<h3>") == doc.count('w:val="Heading2"')
+
+
+@teste
+def largura_escrita_na_tag():
+    from ocupacao.ifc_leitura import largura_da_tag
+    assert largura_da_tag("LTF-3-001(200)") == (200, "LTF-3-001(200)", None)
+    assert largura_da_tag("LT C/I-3-005(100/100)") == (200, "LT C/I-3-005(200)", (100, 100))
+    assert largura_da_tag("LT C/I-3-009(400/200)")[1:] == ("LT C/I-3-009(600)", (400, 200))
+    assert largura_da_tag('EI-3-001-Ø1"') is None and largura_da_tag("LT C/I-305") is None
+    # a divisão escrita na TAG manda na largura dos compartimentos (e não a tabela de divisão C/I)
+    proj = modelo.novo_projeto("t")
+    t = {"id": "LT C/I-3-009(600)", "tipo": "leito", "largura": 600, "divisao_tag": [400, 200],
+         "compartimentos": [{"sufixo": "C", "aplicacao": "CT", "largura": None}, {"sufixo": "I", "aplicacao": "INST", "largura": None}]}
+    modelo.aplicar_divisao_ci(proj, t)
+    assert [c["largura"] for c in t["compartimentos"]] == [400, 200]
+
+
+@teste
+def tipo_de_cabo_criado_pelo_usuario():
+    assert modelo.familia_cabo("FO") == ""
+    tipos = [{"codigo": "FO", "nome": "Fibra óptica", "familia": "INST"}]
+    assert modelo.familia_cabo("fo", tipos) == "INST"
+    assert modelo.compativel("FO", "MT", tipos) is False
+    assert modelo.compativel("FO", "C/I", tipos) is True
+    assert modelo.familia_cabo("BT", tipos) == "FORCA"
 
 
 @teste

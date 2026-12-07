@@ -12,6 +12,10 @@ import networkx as nx
 from .modelo import compativel, familia_cabo, familias_trecho, norm
 
 
+def _tipos(proj: dict) -> list:
+    return (proj.get("premissas") or {}).get("tipos_cabo") or []
+
+
 def grafo(proj: dict, ponte_max: float = 0.0) -> nx.Graph:
     """ponte_max (m): liga partes desconectadas do modelo cujas portas estejam a até essa distância
     (lacunas de modelagem). Essas ligações recebem o atributo 'lacuna' com a distância."""
@@ -87,7 +91,7 @@ def rota_automatica(proj: dict, origem: str, destino: str, aplicacao_cabo: str =
         return {"ok": False, "erro": f"Trecho sem ligação no modelo IFC: {', '.join(faltando)}"}
     if segregar and aplicacao_cabo:
         bloqueados = {n for n, a in G.nodes(data=True) if a.get("trecho") and n not in (o, d)
-                      and not compativel(aplicacao_cabo, a.get("aplicacao", ""))}
+                      and not compativel(aplicacao_cabo, a.get("aplicacao", ""), _tipos(proj))}
         H = G.subgraph([n for n in G.nodes if n not in bloqueados])
     else:
         H = G
@@ -108,7 +112,7 @@ def rota_automatica(proj: dict, origem: str, destino: str, aplicacao_cabo: str =
         return f"conexão junto a {caminho[perto]}" if perto is not None else "conexão"
     lacunas = [{"entre": [rotulo(i), rotulo(i + 1)], "guids": [a, b], "distancia": G[a][b]["lacuna"]}
                for i, (a, b) in enumerate(zip(caminho, caminho[1:])) if "lacuna" in G[a][b]]
-    return {"ok": True, "rota": trechos, "comprimento": round(comp, 3), "familia": familia_cabo(aplicacao_cabo),
+    return {"ok": True, "rota": trechos, "comprimento": round(comp, 3), "familia": familia_cabo(aplicacao_cabo, _tipos(proj)),
             "lacunas": lacunas}
 
 
@@ -157,6 +161,6 @@ def compartimento_para(proj: dict, trecho_id: str, aplicacao_cabo: str) -> str:
     t = next((t for t in proj["trechos"] if t["id"] == trecho_id), None)
     if not t or not t.get("compartimentos"):
         return trecho_id
-    fam = familia_cabo(aplicacao_cabo)
+    fam = familia_cabo(aplicacao_cabo, _tipos(proj))
     c = next((c for c in t["compartimentos"] if fam and fam in familias_trecho(c.get("aplicacao"))), t["compartimentos"][0])
     return f"{trecho_id}-{c['sufixo']}"

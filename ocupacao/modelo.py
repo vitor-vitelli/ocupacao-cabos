@@ -26,7 +26,12 @@ VERSAO = 1
 AQUI = os.path.dirname(os.path.abspath(__file__))
 
 PREMISSAS_PADRAO = {"reserva_leito": 0.20, "camadas": 1, "kg_m_100mm": 10, "vol_comb_max": 3,
-                    "reserva_eletroduto": 0.40, "carga_propria_padrao": 10, "modo": "legado"}
+                    "reserva_eletroduto": 0.40, "carga_propria_padrao": 10, "modo": "legado",
+                    # cabo sem referência escolhida: "fabricante" (catálogo de fabricante, ex.: Prysmian) ou
+                    # "planilha" (valores das planilhas P24082, para reproduzir os documentos antigos)
+                    "catalogo_preferido": "fabricante",
+                    # tensão de isolamento dos cabos de BT que não dizem a sua ("" = não definida: escolher por cabo)
+                    "tensao_bt": ""}
 # Divisão dos leitos de Controle/Instrumentação (septo): [largura total, controle, instrumentação] em mm.
 # Larguras fora da tabela: até 200 mm meio a meio; acima, instrumentação ≈ 1/3 (múltiplo de 100 mm).
 DIVISAO_CI_PADRAO = [[200, 100, 100], [300, 200, 100], [400, 200, 200], [500, 300, 200], [600, 400, 200],
@@ -78,6 +83,7 @@ def carregar(caminho: str) -> dict:
         p = json.load(fp)
     for k, v in PREMISSAS_PADRAO.items():
         p.setdefault("premissas", {}).setdefault(k, copy.deepcopy(v))
+    normalizar_ifc(p)
     return p
 
 
@@ -92,14 +98,23 @@ def salvar(proj: dict, caminho: str):
 # --------------------------------------------------------------------------
 # Famílias / segregação
 # --------------------------------------------------------------------------
-def familia_cabo(aplicacao: str) -> str:
-    a = str(aplicacao or "").upper()
+FAMILIAS_VALIDAS = ("FORCA", "CONTROLE", "INST")
+
+
+def familia_cabo(aplicacao: str, tipos: list | None = None) -> str:
+    """Família de segregação do cabo. 'tipos' = premissas.tipos_cabo (tipos criados pelo usuário:
+    [{"codigo": "FO", "nome": "Fibra óptica", "familia": "INST" | "CONTROLE" | "FORCA" | ""}])."""
+    a = str(aplicacao or "").upper().strip()
     if a.startswith(("MT", "BT")):
         return "FORCA"
     if a.startswith("CT"):
         return "CONTROLE"
     if a.startswith("INST"):
         return "INST"
+    for tp in tipos or []:
+        if a and a == str(tp.get("codigo") or "").upper().strip():
+            f = str(tp.get("familia") or "").upper()
+            return f if f in FAMILIAS_VALIDAS else ""
     return ""
 
 
@@ -116,9 +131,9 @@ def familias_trecho(aplicacao: str) -> set:
     return set()  # vazio = aceita tudo
 
 
-def compativel(aplic_cabo: str, aplic_trecho: str) -> bool:
+def compativel(aplic_cabo: str, aplic_trecho: str, tipos: list | None = None) -> bool:
     fams = familias_trecho(aplic_trecho)
-    fc = familia_cabo(aplic_cabo)
+    fc = familia_cabo(aplic_cabo, tipos)
     return not fams or not fc or fc in fams
 
 
@@ -149,6 +164,9 @@ def aplicar_divisao_ci(proj: dict, t: dict) -> bool:
     c = next((x for x in comps if familias_trecho(x.get("aplicacao")) == {"CONTROLE"}), None)
     i = next((x for x in comps if familias_trecho(x.get("aplicacao")) == {"INST"}), None)
     d = divisao_ci(proj, t.get("largura"))
+    dt = t.get("divisao_tag")   # divisão escrita na TAG do IFC, ex.: LT C/I-3-005(100/100)
+    if dt and len(dt) == 2 and num(t.get("largura")) and abs(sum(dt) - num(t.get("largura"))) <= 5:
+        d = (num(dt[0]), num(dt[1]))
     if not (c and i and d) or len(comps) != 2:
         return False
     mudou = (num(c.get("largura")), num(i.get("largura"))) != d
@@ -200,8 +218,8 @@ def indice_nomes(proj: dict) -> dict:
     return idx
 
 
-def resolver_rota(cabo: dict, idx: dict, trechos_por_id: dict) -> tuple[list, list]:
-    fam = familia_cabo(cabo.get("aplicacao"))
+def resolver_rota(cabo: dict, idx: dict, trechos_por_id: dict, tipos: list | None = None) -> tuple[list, list]:
+    fam = familia_cabo(cabo.get("aplicacao"), tipos)
     res, pend = [], []
     for item in cabo.get("rota") or []:
         k = idx.get(norm(item))
@@ -237,10 +255,14 @@ def calcular(proj: dict) -> dict:
     p = premissas_motor(proj)
     cat = Catalogo([ItemCatalogo(str(i["codigo"]), num(i.get("d_condutor")), num(i.get("d_externo")),
                                  num(i.get("peso_kg_km")), str(i.get("marca") or ""), str(i.get("referencia") or ""),
-                                 bool(i.get("padrao"))) for i in proj["catalogo"] if i.get("codigo")])
+                                 bool(i.get("padrao")), str(i.get("tensao_isolamento") or ""))
+                    for i in proj["catalogo"] if i.get("codigo")],
+                   preferir_fabricante=proj["premissas"].get("catalogo_preferido", "fabricante") != "planilha")
     unid = unidades(proj)
     idx = indice_nomes(proj)
     tpid = {t["id"]: t for t in proj["trechos"]}
+    tipos = (proj.get("premissas") or {}).get("tipos_cabo") or []
+    p_tensao_bt = (proj.get("premissas") or {}).get("tensao_bt") or ""
 
     membros = defaultdict(list)
     res_cabos, motor_cabos = {}, {}
@@ -248,14 +270,17 @@ def calcular(proj: dict) -> dict:
         cm = Cabo(tag=str(c.get("tag", "")), aplicacao=str(c.get("aplicacao") or ""),
                   secao=num(c.get("secao"), c.get("secao")), n_cabos=num(c.get("n_cabos"), 1),
                   n_condutores=num(c.get("n_condutores"), c.get("n_condutores")),
-                  montagem=str(c.get("montagem") or "L").upper(), referencia=str(c.get("referencia") or ""))
+                  montagem=str(c.get("montagem") or "L").upper(), referencia=str(c.get("referencia") or ""),
+                  tensao=str(c.get("tensao") or "").strip())
+        if not cm.tensao and not cm.referencia and str(cm.aplicacao).upper() == "BT":
+            cm.tensao = str(p_tensao_bt or "")
         if cm.aplicacao and cm.secao not in (None, "") and cm.n_condutores not in (None, ""):
             cm.resolver(cat)
         else:
             cm.erro = "Formação incompleta (aplicação, seção e nº de condutores)"
-        rota, pend = resolver_rota(c, idx, tpid)
+        rota, pend = resolver_rota(c, idx, tpid, tipos)
         pend += [x for x in c.get("rota_pendente") or [] if x not in pend]   # textos da rota legada sem trecho
-        incompat =[u for u in rota if u in unid and not compativel(cm.aplicacao, unid[u]["aplicacao"])]
+        incompat = [u for u in rota if u in unid and not compativel(cm.aplicacao, unid[u]["aplicacao"], tipos)]
         for u in rota:
             membros[u].append(cm)
         motor_cabos[cm.tag] = cm
@@ -267,6 +292,12 @@ def calcular(proj: dict) -> dict:
             "marca": cm.item.marca if cm.item else "", "referencia": cm.item.rotulo if cm.item else "",
             "opcoes": [o.rotulo for o in cat.opcoes(chave_catalogo(cm.aplicacao, cm.n_condutores, cm.secao))]
             if cm.aplicacao else [],
+            "tensao": cm.item.tensao if cm.item else "",
+            "tensoes": cat.tensoes(chave_catalogo(cm.aplicacao, cm.n_condutores, cm.secao)) if cm.aplicacao else [],
+            # várias tensões possíveis e nada que decida (referência, tensão do cabo, premissa ou item padrão)
+            "tensao_indefinida": bool(cm.item and cm.item.marca and not cm.referencia and not cm.tensao
+                                      and not cm.item.padrao
+                                      and len(cat.tensoes(chave_catalogo(cm.aplicacao, cm.n_condutores, cm.secao))) > 1),
         }
 
     res_unid = {}
@@ -337,6 +368,7 @@ def calcular(proj: dict) -> dict:
         "cabos_com_pendencia": sum(1 for r in res_cabos.values() if r["pendentes"]),
         "cabos_com_erro": sum(1 for r in res_cabos.values() if r["erro"]),
         "cabos_segregacao": sum(1 for r in res_cabos.values() if r["segregacao"]),
+        "cabos_tensao_indefinida": sum(1 for r in res_cabos.values() if r.get("tensao_indefinida")),
         "trechos_sem_ifc": sum(1 for t in proj["trechos"] if not t.get("ifc_guids")),
         "modo": p.modo,
     }
@@ -347,16 +379,162 @@ def calcular(proj: dict) -> dict:
 # --------------------------------------------------------------------------
 # Operações sobre o projeto
 # --------------------------------------------------------------------------
-def aplicar_leitura_ifc(proj: dict, leitura: dict, arquivo_rel: str, glb_rel: str | None) -> dict:
-    """Mescla os trechos lidos do IFC no projeto, preservando o que o usuário editou."""
+MODELO_LEGADO = "modelo"   # id do modelo dos projetos de um IFC só (arquivos modelo.ifc / modelo.glb)
+
+
+def normalizar_ifc(proj: dict) -> dict | None:
+    """Projetos antigos guardavam um único IFC; passa para a forma com 'modelos' (vários arquivos).
+    Cada elemento leva 'modelo' e cada trecho guarda o que veio de cada arquivo em 'ifc_por_modelo'."""
+    ifc = proj.get("ifc")
+    if not ifc or "modelos" in ifc:
+        return ifc
+    mid = MODELO_LEGADO
+    for e in ifc.get("elementos") or []:
+        e.setdefault("modelo", mid)
+    ifc["modelos"] = [{
+        "id": mid, "nome": ifc.get("nome_original") or ifc.get("arquivo") or "modelo.ifc",
+        "arquivo": ifc.get("arquivo") or "modelo.ifc", "glb": ifc.get("glb"), "schema": ifc.get("schema"),
+        "importado_em": ifc.get("importado_em"), "diagnostico": ifc.get("diagnostico") or {},
+        "n_elementos": len(ifc.get("elementos") or []),
+    }]
+    for t in proj["trechos"]:
+        if t.get("ifc_guids"):
+            t["ifc_por_modelo"] = {mid: {"ifc_guids": list(t["ifc_guids"]), "comprimento": t.get("comprimento") or 0,
+                                         "partes": t.get("partes") or 1, "n_segmentos": t.get("n_segmentos") or 0}}
+    return ifc
+
+
+def _recompor_trecho(t: dict, partes: int | None = None):
+    pm = t.get("ifc_por_modelo") or {}
+    if not pm:
+        t.update(ifc_guids=[], n_segmentos=0, partes=0)
+        return
+    t["ifc_guids"] = [g for m in pm.values() for g in m["ifc_guids"]]
+    t["comprimento"] = round(sum(float(m.get("comprimento") or 0) for m in pm.values()), 3)
+    t["n_segmentos"] = sum(int(m.get("n_segmentos") or 0) for m in pm.values())
+    t["partes"] = partes if partes is not None else sum(int(m.get("partes") or 1) for m in pm.values())
+    t["ausente_no_ifc"] = False
+
+
+def _partes_combinadas(ifc: dict, trechos: list) -> dict:
+    """Nº de partes desconexas de trechos que estão em mais de um arquivo, já com as ligações entre arquivos."""
+    import networkx as nx
+    if not trechos:
+        return {}
+    G = nx.Graph()
+    seg = set()
+    for e in ifc.get("elementos") or []:
+        if e.get("categoria") in ("segmento", "conexao"):
+            G.add_node(e["guid"])
+            if e["categoria"] == "segmento":
+                seg.add(e["guid"])
+    G.add_edges_from(tuple(c) for c in ifc.get("conexoes") or [])
+    conex = [g for g in G.nodes if g not in seg]
+    out = {}
+    for t in trechos:
+        meus = set(t["ifc_guids"])
+        sub = G.subgraph(meus | set(conex))
+        out[t["id"]] = sum(1 for c in nx.connected_components(sub) if c & meus)
+    return out
+
+
+def _ligacoes_entre_modelos(ifc: dict, mid: str, tol_m: float) -> list:
+    """Liga portas do modelo 'mid' a portas de outros modelos que estejam a até tol_m (divisa entre arquivos)."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    pts, dono, mod = [], [], []
+    for e in ifc.get("elementos") or []:
+        if e.get("categoria") not in ("segmento", "conexao"):
+            continue
+        for q in e.get("portas") or []:
+            pts.append(q[:3]); dono.append(e["guid"]); mod.append(e.get("modelo"))
+    if len(pts) < 2:
+        return []
+    out = set()
+    for i, j in cKDTree(np.asarray(pts, float)).query_pairs(max(tol_m, 1e-6)):
+        if mod[i] != mod[j] and mid in (mod[i], mod[j]) and dono[i] != dono[j]:
+            out.add(tuple(sorted((dono[i], dono[j]))))
+    return [list(x) for x in sorted(out)]
+
+
+def _resumir_ifc(ifc: dict, trechos: list | None = None):
+    """Campos de topo (compatíveis com o formato antigo) a partir da lista de modelos."""
+    ms = ifc["modelos"]
+    cont = defaultdict(int)
+    avisos = []
+    na_divisa = {t["id"] for t in trechos or [] if len(t.get("ifc_por_modelo") or {}) > 1}
+    for m in ms:
+        for k, v in ((m.get("diagnostico") or {}).get("contagem") or {}).items():
+            cont[k] += v
+        pre = f"[{m['nome']}] " if len(ms) > 1 else ""
+        for a in (m.get("diagnostico") or {}).get("avisos") or []:
+            x = re.match(r"Trecho '(.+)' aparece em \d+ partes", a)
+            if x and x.group(1) in na_divisa:   # vale o aviso com os arquivos somados (abaixo)
+                continue
+            avisos.append(pre + a)
+    for t in trechos or []:
+        if t["id"] in na_divisa and (t.get("partes") or 1) > 1:
+            avisos.append(f"Trecho '{t['id']}' aparece em {t['partes']} partes desconectadas, somando os arquivos.")
+    ultimo = max(ms, key=lambda m: m.get("importado_em") or "")
+    de = {e["guid"]: e.get("modelo") for e in ifc.get("elementos") or []}
+    lig = defaultdict(int)
+    for a, b in ifc.get("conexoes") or []:
+        if de.get(a) != de.get(b):
+            lig[de.get(a)] += 1
+            lig[de.get(b)] += 1
+    for m in ms:
+        m["ligacoes_entre_arquivos"] = lig[m["id"]] if len(ms) > 1 else None
+    ifc.update(arquivo=ms[0]["arquivo"], glb=ms[0].get("glb"), nome_original=", ".join(m["nome"] for m in ms),
+               schema=", ".join(dict.fromkeys(str(m.get("schema") or "") for m in ms)),
+               importado_em=ultimo.get("importado_em"))
+    ifc["diagnostico"] = {"contagem": dict(cont), "avisos": avisos, "n_conexoes": len(ifc.get("conexoes") or []),
+                          "candidatos_tag": (ultimo.get("diagnostico") or {}).get("candidatos_tag", [])}
+
+
+def aplicar_leitura_ifc(proj: dict, leitura: dict, arquivo_rel: str, glb_rel: str | None,
+                        modelo_id: str = MODELO_LEGADO, nome: str | None = None) -> dict:
+    """Mescla os trechos lidos de UM arquivo IFC no projeto, preservando o que o usuário editou.
+    O projeto pode ter vários arquivos (ex.: um por CW): cada um é um 'modelo'. Reimportar um arquivo
+    substitui só o que veio dele; um trecho com a mesma TAG em arquivos diferentes é somado."""
     rel = {"novos": [], "atualizados": [], "ausentes": []}
+    ifc = normalizar_ifc(proj)
+    if ifc is None:
+        ifc = proj["ifc"] = {"modelos": [], "elementos": [], "conexoes": [], "contexto_guids": []}
+    mid = modelo_id
+    antigos = {e["guid"] for e in ifc["elementos"] if e.get("modelo") == mid}
+    ctx_antigo = set(next((m.get("contexto_guids") or [] for m in ifc["modelos"] if m["id"] == mid), []))
+
+    # elementos: os de outros arquivos ficam; GUIDs repetidos (mesmo objeto em dois arquivos) ficam no primeiro
+    outros = [e for e in ifc["elementos"] if e.get("modelo") != mid]
+    ja = {e["guid"] for e in outros}
+    novos_el, repetidos = [], 0
+    for e in leitura["elementos"]:
+        if e["guid"] in ja:
+            repetidos += 1
+            continue
+        novos_el.append(dict(e, modelo=mid))
+    meus = {e["guid"]: e for e in novos_el}
+    ifc["elementos"] = outros + novos_el
+    ifc["conexoes"] = [c for c in ifc["conexoes"] if c[0] not in antigos and c[1] not in antigos]
+    ifc["conexoes"] += [c for c in leitura["conexoes"] if c[0] in meus and c[1] in meus]
+    tol = (leitura.get("perfil") or {}).get("tolerancia_portas_mm", 10) / 1000
+    entre = _ligacoes_entre_modelos(ifc, mid, tol)
+    vistas = {tuple(c) for c in ifc["conexoes"]}
+    ifc["conexoes"] += [c for c in entre if tuple(c) not in vistas]
+    ifc["contexto_guids"] = [g for g in ifc.get("contexto_guids") or [] if g not in ctx_antigo] + \
+        list(leitura.get("contexto_guids") or [])
+
+    # trechos
     idx = {norm(t["id"]): t for t in proj["trechos"]}
     for t in proj["trechos"]:
         for a in t.get("apelidos") or []:
             idx.setdefault(norm(a), t)
-    vistos = set()
+    vistos, tocados = set(), []
     cpp = proj["premissas"].get("carga_propria_padrao", 10)
     for ti in leitura["trechos"]:
+        guids = [g for g in ti["ifc_guids"] if g in meus]
+        if not guids:
+            continue
         t = idx.get(norm(ti["id"]))
         if t is None:
             t = {"id": ti["id"], "tipo": ti["tipo"], "aplicacao": ti["aplicacao"], "largura": ti["largura"],
@@ -364,33 +542,105 @@ def aplicar_leitura_ifc(proj: dict, leitura: dict, arquivo_rel: str, glb_rel: st
                  "carga_propria": cpp, "comprimento": ti["comprimento"], "compartimentos": ti["compartimentos"],
                  "ov_reserva": None, "ov_camadas": None, "ov_kg_m_100mm": None, "ov_vol_comb": None,
                  "apelidos": [], "origem": "ifc", "obs": ""}
+            if ti.get("divisao_tag"):
+                t["divisao_tag"] = ti["divisao_tag"]
             aplicar_divisao_ci(proj, t)
             proj["trechos"].append(t)
+            idx[norm(t["id"])] = t
             rel["novos"].append(ti["id"])
-        else:
+        elif t["id"] not in vistos:
             rel["atualizados"].append(t["id"])
             if not t.get("largura"):
                 t["largura"] = ti["largura"]
             if not t.get("diametro_mm"):
                 t["diametro_mm"], t["diametro_pol"] = ti["diametro_mm"], ti["diametro_pol"]
-            t["altura"] = ti["altura"]
-            t["comprimento"] = ti["comprimento"]
-        t.update(ifc_guids=ti["ifc_guids"], partes=ti["partes"], n_segmentos=ti["n_segmentos"],
-                 ausente_no_ifc=False)
+            if ti.get("divisao_tag") and not t.get("divisao_tag"):
+                t["divisao_tag"] = ti["divisao_tag"]
+                aplicar_divisao_ci(proj, t)
+            if ti.get("altura"):
+                t["altura"] = ti["altura"]
+        comp = ti["comprimento"] if len(guids) == len(ti["ifc_guids"]) else \
+            round(sum(float(meus[g].get("comprimento") or 0) for g in guids), 3)
+        pm = t.setdefault("ifc_por_modelo", {})
+        if t["id"] in vistos and mid in pm:   # duas TAGs do arquivo caíram no mesmo trecho (apelido)
+            m = pm[mid]
+            m.update(ifc_guids=m["ifc_guids"] + guids, comprimento=round(m["comprimento"] + comp, 3),
+                     partes=m["partes"] + ti["partes"], n_segmentos=m["n_segmentos"] + len(guids))
+        else:
+            pm[mid] = {"ifc_guids": guids, "comprimento": comp, "partes": ti["partes"], "n_segmentos": len(guids)}
         vistos.add(t["id"])
+        tocados.append(t)
     for t in proj["trechos"]:
-        if t.get("ifc_guids") and t["id"] not in vistos:
-            t["ifc_guids"] = []
-            t["ausente_no_ifc"] = True
-            rel["ausentes"].append(t["id"])
-    proj["ifc"] = {
-        "arquivo": arquivo_rel, "schema": leitura["schema"], "perfil": leitura["perfil"],
-        "importado_em": agora(), "glb": glb_rel, "offset": (leitura.get("glb") or {}).get("offset"),
-        "elementos": leitura["elementos"], "conexoes": leitura["conexoes"],
-        "contexto_guids": leitura.get("contexto_guids", []), "diagnostico": leitura["diagnostico"],
-    }
-    proj["historico"].append({"quando": agora(), "acao": "importar_ifc", "detalhe": {k: len(v) for k, v in rel.items()}})
+        pm = t.get("ifc_por_modelo") or {}
+        if mid in pm and t["id"] not in vistos:
+            del pm[mid]
+            _recompor_trecho(t)
+            if not pm:
+                t["ausente_no_ifc"] = True
+                rel["ausentes"].append(t["id"])
+    multi = [t for t in proj["trechos"] if len(t.get("ifc_por_modelo") or {}) > 1]
+    for t in tocados:
+        _recompor_trecho(t)
+    partes = _partes_combinadas(ifc, multi)
+    for t in multi:
+        _recompor_trecho(t, partes.get(t["id"]))
+
+    # registro do arquivo
+    diag = dict(leitura["diagnostico"])
+    if repetidos:
+        diag["avisos"] = list(diag.get("avisos") or []) + [
+            f"{repetidos} elementos já existiam em outro arquivo do projeto (mesmo GUID) e foram ignorados."]
+    reg = {"id": mid, "nome": nome or os.path.basename(arquivo_rel), "arquivo": arquivo_rel, "glb": glb_rel,
+           "schema": leitura["schema"], "importado_em": agora(), "diagnostico": diag,
+           "n_elementos": len(novos_el), "n_trechos": len(vistos),
+           "contexto_guids": list(leitura.get("contexto_guids") or [])}
+    ms = ifc["modelos"]
+    i = next((k for k, m in enumerate(ms) if m["id"] == mid), None)
+    if i is None:
+        ms.append(reg)
+    else:
+        ms[i] = reg
+    ifc["perfil"] = leitura["perfil"]
+    if ifc.get("offset") is None:
+        ifc["offset"] = (leitura.get("glb") or {}).get("offset")
+    _resumir_ifc(ifc, proj["trechos"])
+    proj["historico"].append({"quando": agora(), "acao": "importar_ifc",
+                              "detalhe": {"arquivo": reg["nome"], **{k: len(v) for k, v in rel.items()}}})
     return rel
+
+
+def remover_modelo_ifc(proj: dict, mid: str) -> dict:
+    """Tira um arquivo IFC do projeto. Trechos que só existiam nele ficam marcados como ausentes."""
+    ifc = normalizar_ifc(proj)
+    if not ifc or not any(m["id"] == mid for m in ifc["modelos"]):
+        raise ValueError("Arquivo IFC não encontrado no projeto.")
+    reg = next(m for m in ifc["modelos"] if m["id"] == mid)
+    guids = {e["guid"] for e in ifc["elementos"] if e.get("modelo") == mid}
+    ifc["elementos"] = [e for e in ifc["elementos"] if e.get("modelo") != mid]
+    ifc["conexoes"] = [c for c in ifc["conexoes"] if c[0] not in guids and c[1] not in guids]
+    ctx = set(reg.get("contexto_guids") or [])
+    ifc["contexto_guids"] = [g for g in ifc.get("contexto_guids") or [] if g not in ctx]
+    ifc["modelos"] = [m for m in ifc["modelos"] if m["id"] != mid]
+    ausentes = []
+    for t in proj["trechos"]:
+        pm = t.get("ifc_por_modelo") or {}
+        if mid in pm:
+            del pm[mid]
+            _recompor_trecho(t)
+            if not pm:
+                t["ausente_no_ifc"] = True
+                ausentes.append(t["id"])
+    if ifc["modelos"]:
+        multi = [t for t in proj["trechos"] if len(t.get("ifc_por_modelo") or {}) > 1]
+        partes = _partes_combinadas(ifc, multi)
+        for t in multi:
+            _recompor_trecho(t, partes.get(t["id"]))
+        _resumir_ifc(ifc, proj["trechos"])
+    else:
+        proj["ifc"] = None
+    proj["historico"].append({"quando": agora(), "acao": "remover_ifc", "detalhe": {"arquivo": reg["nome"],
+                                                                                   "ausentes": len(ausentes)}})
+    return {"removido": reg, "ausentes": ausentes}
 
 
 def renomear_trecho(proj: dict, antigo: str, novo: str):

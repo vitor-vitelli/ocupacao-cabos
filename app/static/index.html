@@ -21,7 +21,7 @@
   <div class="menu">
     <button id="bt-importar" class="sec">Importar ▾</button>
     <div class="menu-itens">
-      <button id="bt-ifc">Modelo IFC das bandejas</button>
+      <button id="bt-ifc">Modelos IFC das bandejas (um ou vários)</button>
       <button id="bt-planilha">Planilha antiga (.xlsm)</button>
       <button id="bt-lista">Lista de cabos (.xlsx, .csv)</button>
     </div>
@@ -29,15 +29,16 @@
   <div class="menu">
     <button id="bt-exportar">Exportar ▾</button>
     <div class="menu-itens" id="menu-exportar">
-      <a data-exp="ifc">IFC atualizado (com ocupação)</a>
+      <a data-exp="ifc">IFC atualizado, um por arquivo importado</a>
       <a data-exp="pdf">Memória de cálculo (PDF)</a>
+      <a data-exp="docx">Memória de cálculo (Word)</a>
       <a data-exp="excel">Relatório (Excel)</a>
       <a data-exp="json">Projeto (JSON)</a>
     </div>
   </div>
   <span id="status-salvar"></span>
   <div class="carimbo" id="carimbo" aria-label="Projeto aberto"></div>
-  <input type="file" id="arq-ifc" accept=".ifc" hidden>
+  <input type="file" id="arq-ifc" accept=".ifc" multiple hidden>
   <input type="file" id="arq-planilha" accept=".xlsm,.xlsx" hidden>
   <input type="file" id="arq-lista" accept=".csv,.xlsx,.txt" hidden>
 </header>

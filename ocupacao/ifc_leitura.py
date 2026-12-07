@@ -34,7 +34,7 @@ PERFIL_PADRAO = {
                      "*.Tamanho", "*.Size"],
         "comprimento": ["*.Comprimento", "*.Length"],
         "sistema": ["*.Tipo de serviço", "*.Tipo de servico", "*.Service Type", "*.Nome do sistema",
-                    "*.System Name", "*.Segregação", "*.Segregacao"],
+                    "*.System Name", "*.Segregação", "*.Segregacao", "*.Sistema"],
     },
     # como formar o nome do trecho a partir dos segmentos
     "agrupamento": {"leito": "{tag}({largura})", "eletroduto": "{tag}"},
@@ -48,6 +48,9 @@ PERFIL_PADRAO = {
         {"padrao": r"\bCONTROLE\b|\bLT\s*-?\s*C\b|\bCT\b", "aplicacao": "CT"},
         {"padrao": r"\bLT\s*-?\s*F|FOR[CÇ]A|\bBT\b|BAIXA\s+TENS", "aplicacao": "BT"},
     ],
+    # TAG que já traz a largura, ex.: "LTF-3-001(200)" ou "LT C/I-3-005(100/100)" (controle/instrumentação):
+    # se bater com a largura modelada, o nome do trecho é a TAG com a largura total, sem repetir a largura
+    "largura_na_tag": True,
     "tolerancia_portas_mm": 5,       # portas a menos disso são consideradas ligadas
     "tolerancia_geometria_mm": 100,  # idem para elementos sem portas (pontas estimadas pela geometria)
     "valores_vazios": ["", "NA", "N/A", "-", "NONE", "NULL", "0"],
@@ -199,8 +202,13 @@ def classificar(e) -> tuple[str, str]:
         return "segmento", tipo
     if cls == "IfcCableCarrierFitting" or tcls == "IfcCableCarrierFittingType":
         return "conexao", tipo
-    if cls in ("IfcFlowSegment", "IfcFlowFitting", "IfcBuildingElementProxy", "IfcDiscreteAccessory",
-               "IfcMember", "IfcElementAssembly", "IfcFurnishingElement"):
+    if cls in ("IfcDiscreteAccessory", "IfcMember", "IfcMechanicalFastener", "IfcFastener"):
+        # acessórios (perfis, mãos-francesas, saídas, braçadeiras) não são trecho, mesmo citando "bandeja"/"eletroduto"
+        if tem("suporte") or tem("leito") or tem("eletroduto"):
+            return "suporte", ""
+        return "outro", ""
+    if cls in ("IfcFlowSegment", "IfcFlowFitting", "IfcBuildingElementProxy", "IfcElementAssembly",
+               "IfcFurnishingElement"):
         if tem("suporte"):
             return "suporte", ""
         if tem("leito") or tem("eletroduto"):
@@ -212,7 +220,8 @@ def classificar(e) -> tuple[str, str]:
 # Leitura principal
 # --------------------------------------------------------------------------
 def ler_ifc(caminho: str, perfil: dict | None = None, glb_saida: str | None = None,
-            incluir_contexto: bool = True, limite_contexto: int = 4000) -> dict:
+            incluir_contexto: bool = True, limite_contexto: int = 4000, glb_offset=None) -> dict:
+    """glb_offset: deslocamento fixo do 3D (para vários arquivos do mesmo projeto ficarem alinhados)."""
     import ifcopenshell
     import ifcopenshell.util.placement as up
     import ifcopenshell.util.system as us
@@ -360,8 +369,11 @@ def ler_ifc(caminho: str, perfil: dict | None = None, glb_saida: str | None = No
     guid_por_porta = {}
     for r in carriers:
         for p in us.get_ports(r["ent"]):
-            guid_por_porta[p.id()] = r["guid"]
+            if p is not None:   # há exportadores que deixam relações de porta vazias
+                guid_por_porta[p.id()] = r["guid"]
     for rel in f.by_type("IfcRelConnectsPorts"):
+        if rel.RelatingPort is None or rel.RelatedPort is None:
+            continue
         a = guid_por_porta.get(rel.RelatingPort.id()); b = guid_por_porta.get(rel.RelatedPort.id())
         if a and b and a != b:
             arestas.add(tuple(sorted((a, b))))
@@ -377,7 +389,7 @@ def ler_ifc(caminho: str, perfil: dict | None = None, glb_saida: str | None = No
     # ---- 7. GLB
     glb = None
     if glb_saida and mlh:
-        offset = geo.exportar_glb(mlh, glb_saida)
+        offset = geo.exportar_glb(mlh, glb_saida, offset=glb_offset)
         glb = {"arquivo": glb_saida, "offset": offset}
 
     elementos = []
@@ -438,6 +450,25 @@ def aplicacao_por_regras(texto: str, perfil: dict) -> tuple[str, list]:
     return "", []
 
 
+_RE_LARG_TAG = re.compile(r"^(.*?)\s*\(\s*(\d+(?:[.,]\d+)?)\s*(?:/\s*(\d+(?:[.,]\d+)?)\s*)?\)\s*$")
+
+
+def largura_da_tag(tag: str):
+    """'LTF-3-001(200)' -> (200, 'LTF-3-001(200)', None)
+    'LT C/I-3-005(100/100)' -> (200, 'LT C/I-3-005(200)', (100, 100))   [controle/instrumentação]"""
+    m = _RE_LARG_TAG.match(str(tag or ""))
+    if not m:
+        return None
+    inteiro = lambda x: int(x) if float(x).is_integer() else x
+    a = inteiro(float(m.group(2).replace(",", ".")))
+    if m.group(3) is None:
+        return (a, str(tag).strip(), None) if a >= 50 else None
+    b = inteiro(float(m.group(3).replace(",", ".")))
+    tot = a + b
+    fmt = lambda x: str(int(x)) if float(x).is_integer() else str(x).replace(".", ",")
+    return tot, f"{m.group(1).rstrip()}({fmt(tot)})", (a, b)
+
+
 def agrupar_trechos(registros, arestas, perfil, avisos) -> list[dict]:
     import networkx as nx
 
@@ -460,7 +491,16 @@ def agrupar_trechos(registros, arestas, perfil, avisos) -> list[dict]:
                 por[g]["tag"] = f"SEM TAG {i}"
 
     grupos = defaultdict(list)
+    divisoes = {}
     for r in segs:
+        lt = largura_da_tag(r["tag"]) if (r["tipo"] == "leito" and perfil.get("largura_na_tag", True)) else None
+        if lt and (not r["largura"] or abs(r["largura"] - lt[0]) <= 5):
+            nome = lt[1]
+            r["trecho"] = nome
+            grupos[nome].append(r)
+            if lt[2]:
+                divisoes[nome] = lt[2]
+            continue
         regra = perfil["agrupamento"].get(r["tipo"]) or "{tag}"
         dados = {"tag": r["tag"], "largura": int(round(r["largura"])) if r["largura"] else "",
                  "altura": int(round(r["altura"])) if r["altura"] else "",
@@ -490,6 +530,9 @@ def agrupar_trechos(registros, arestas, perfil, avisos) -> list[dict]:
         for c in comps:
             c["largura"] = round(largura * c.pop("fracao")) if largura else None
             c["apelidos"] = []
+        div = divisoes.get(nome)
+        if div and len(comps) == 2:   # TAG "(controle/instrumentação)" manda na divisão
+            comps[0]["largura"], comps[1]["largura"] = div
         # partes desconexas do mesmo trecho (passando só por conexões)
         meus = {r["guid"] for r in rs}
         sub = G.subgraph(meus | nao_segmentos)
@@ -502,6 +545,7 @@ def agrupar_trechos(registros, arestas, perfil, avisos) -> list[dict]:
             "compartimentos": comps,
             "ifc_guids": [r["guid"] for r in rs], "partes": partes, "n_segmentos": len(rs),
             "larguras_diferentes": len({r["largura"] for r in rs}) > 1,
+            **({"divisao_tag": list(div)} if div and len(comps) == 2 else {}),
         })
         if partes > 1:
             avisos.append(f"Trecho '{nome}' aparece em {partes} partes desconectadas no modelo.")
