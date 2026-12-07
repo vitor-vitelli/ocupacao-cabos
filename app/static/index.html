@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Ocupação de Cabos</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <div class="marca">Ocupação de Cabos</div>
+  <select id="sel-projeto" title="Projeto"></select>
+  <button id="bt-novo">+ Novo projeto</button>
+  <span class="sep"></span>
+  <button id="bt-ifc" class="sec">Importar IFC</button>
+  <button id="bt-planilha" class="sec">Importar planilha antiga (.xlsm)</button>
+  <button id="bt-lista" class="sec">Importar lista de cabos</button>
+  <span class="sep"></span>
+  <div class="menu">
+    <button id="bt-exportar">Exportar ▾</button>
+    <div class="menu-itens" id="menu-exportar">
+      <a data-exp="ifc">IFC atualizado (com ocupação)</a>
+      <a data-exp="pdf">Memória de cálculo (PDF)</a>
+      <a data-exp="excel">Relatório (Excel)</a>
+      <a data-exp="json">Projeto (JSON)</a>
+    </div>
+  </div>
+  <span id="status-salvar"></span>
+  <input type="file" id="arq-ifc" accept=".ifc" hidden>
+  <input type="file" id="arq-planilha" accept=".xlsm,.xlsx" hidden>
+  <input type="file" id="arq-lista" accept=".csv,.xlsx,.txt" hidden>
+</header>
+<nav id="abas">
+  <a data-aba="painel">Painel</a>
+  <a data-aba="trechos">Trechos</a>
+  <a data-aba="cabos">Cabos</a>
+  <a data-aba="modelo">Modelo 3D</a>
+  <a data-aba="vinculos">Vínculos e pendências</a>
+  <a data-aba="premissas">Premissas</a>
+  <a data-aba="catalogo">Catálogo</a>
+  <a data-aba="ifc">IFC / Mapeamento</a>
+</nav>
+<main id="conteudo"></main>
+<section id="aba-modelo" hidden>
+  <div id="viewer"></div>
+  <aside id="painel-3d"></aside>
+</section>
+<div id="modal" hidden><div class="caixa"><button class="fechar" data-acao="fechar-modal">✕</button><div id="modal-corpo"></div></div></div>
+<div id="aviso" hidden></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

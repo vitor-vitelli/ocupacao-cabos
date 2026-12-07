@@ -1,0 +1,19 @@
+﻿# Dados do cliente — ficam só no computador local
+*.xlsm
+*.xlsx
+*.ifc
+*.glb
+projetos/
+exemplos/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local / editor
+.claude/
+*.tmp
+~$*
+Thumbs.db
+desktop.ini

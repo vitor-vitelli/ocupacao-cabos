@@ -1,0 +1,889 @@
+// Ocupação de Cabos — interface (JS puro, sem build)
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const vazio = v => v === null || v === undefined || v === '' || (typeof v === 'number' && isNaN(v));
+const fmt = (v, d = 1) => vazio(v) || isNaN(Number(v)) ? '–' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = v => vazio(v) ? '–' : fmt(v * 100, 1) + ' %';
+const norm = s => String(s ?? '').replace(/\s+/g, '').toUpperCase();
+const numOu = (v, padrao = null) => { if (vazio(v) || (typeof v === 'string' && !v.trim())) return padrao; const x = Number(String(v).replace(',', '.')); return isNaN(x) ? padrao : x; };
+
+const APLIC_CABO = ['MT3,6/6', 'MT6/10', 'MT8,7/15', 'MT12/20', 'MT15/25', 'MT20/35', 'MTAL3,6/6', 'MTAL6/10', 'MTAL8,7/15',
+  'MTAL12/20', 'MTAL15/25', 'MTAL20/35', 'BT', 'CT', 'CTBL', 'INST(P)', 'INST(T)'];
+const APLIC_TRECHO = ['MT', 'BT', 'CT', 'INST', 'C/I', 'F'];
+const CORES_APLIC = { MT: '#c00000', BT: '#e69138', F: '#e69138', CT: '#3d85c6', INST: '#6aa84f', 'C/I': '#8e7cc3' };
+
+const S = { pid: null, proj: null, res: null, aba: 'painel', selTrecho: null, filtroT: '', filtroStT: '', filtroC: '', filtroStC: '',
+  filtroCat: '', viewer: null, viewerUrl: null, sel3d: null, modo3d: 'status', contexto3d: true, destaque: null, vinculos: null };
+
+// ---------------------------------------------------------------- utilidades de UI
+function aviso(msg, erro = false, ms = 4000) {
+  const el = $('#aviso'); el.textContent = msg; el.className = erro ? 'erro' : ''; el.hidden = false;
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => el.hidden = true, ms);
+}
+function modal(html) { $('#modal-corpo').innerHTML = html; $('#modal').hidden = false; }
+function fecharModal() { $('#modal').hidden = true; $('#modal-corpo').innerHTML = ''; }
+function chip(s) { const k = s === 'OK' ? 'OK' : s === 'PEND' ? 'PEND' : 'SEM'; return `<span class="st st-${k}">${esc(s || '–')}</span>`; }
+function barra(v, st) {
+  if (vazio(v)) return '<span class="muted">–</span>';
+  const cor = st === 'PEND' ? '#e06666' : st === 'OK' ? '#6aa84f' : '#aab4c0';
+  return `<div class="barra"><i style="width:${Math.min(v * 100, 100)}%;background:${cor}"></i><span>${fmt(v * 100, 0)}%</span></div>`;
+}
+
+async function api(metodo, url, corpo, ehForm = false) {
+  const op = { method: metodo, headers: {} };
+  if (corpo !== undefined) {
+    if (ehForm) op.body = corpo; else { op.body = JSON.stringify(corpo); op.headers['Content-Type'] = 'application/json'; }
+  }
+  const r = await fetch(url, op);
+  const txt = await r.text();
+  let d; try { d = JSON.parse(txt); } catch { d = { erro: txt.slice(0, 300) }; }
+  if (!r.ok) throw new Error(d.erro || r.statusText);
+  return d;
+}
+
+// ---------------------------------------------------------------- salvar (com atraso)
+let tSalvar = null, salvando = null, pendente = false;
+function statusSalvar(t) { $('#status-salvar').textContent = t; }
+function salvar() { statusSalvar('alterações não salvas…'); clearTimeout(tSalvar); tSalvar = setTimeout(enviar, 500); }
+async function enviar() {
+  clearTimeout(tSalvar); tSalvar = null;
+  if (salvando) { pendente = true; return salvando; }
+  const p = S.proj;
+  salvando = (async () => {
+    try {
+      statusSalvar('salvando…');
+      const r = await api('PUT', `/api/projetos/${S.pid}`, { nome: p.nome, info: p.info, premissas: p.premissas, catalogo: p.catalogo, trechos: p.trechos, cabos: p.cabos });
+      S.res = r.resultados;
+      statusSalvar('salvo às ' + new Date().toLocaleTimeString('pt-BR'));
+    } catch (e) { statusSalvar('erro ao salvar'); aviso('Erro ao salvar: ' + e.message, true); }
+    finally { salvando = null; }
+    if (pendente) { pendente = false; await enviar(); } else render();
+  })();
+  return salvando;
+}
+async function flush() { if (tSalvar) await enviar(); else if (salvando) await salvando; }
+
+function aplicarEstado(d) { S.pid = d.id; S.proj = d.projeto; S.res = d.resultados; localStorage.setItem('ocup_pid', d.id); }
+
+// ---------------------------------------------------------------- projetos
+async function listarProjetos(selecionar) {
+  const lst = await api('GET', '/api/projetos');
+  const sel = $('#sel-projeto');
+  sel.innerHTML = lst.length ? lst.map(p => `<option value="${esc(p.id)}">${esc(p.nome)} — ${p.n_trechos ?? 0} trechos, ${p.n_cabos ?? 0} cabos</option>`).join('')
+    : '<option value="">(nenhum projeto)</option>';
+  const alvo = selecionar || localStorage.getItem('ocup_pid');
+  if (lst.some(p => p.id === alvo)) sel.value = alvo;
+  return lst;
+}
+async function abrirProjeto(pid) {
+  if (!pid) { S.pid = null; S.proj = null; render(); return; }
+  await flush();
+  aplicarEstado(await api('GET', `/api/projetos/${pid}`));
+  S.selTrecho = null; S.vinculos = null; S.destaque = null; S.viewerUrl = null;
+  render();
+}
+async function novoProjeto() {
+  const nome = prompt('Nome do projeto:', 'Ocupação de leitos - ');
+  if (!nome) return;
+  await flush();
+  const d = await api('POST', '/api/projetos', { nome });
+  aplicarEstado(d);
+  await listarProjetos(d.id);
+  render();
+}
+
+// ---------------------------------------------------------------- índices
+function unidadesDoTrecho(t) {
+  const comps = (t.tipo || 'leito') === 'leito' ? (t.compartimentos || []) : [];
+  return comps.length ? comps.map(c => `${t.id}-${c.sufixo}`) : [t.id];
+}
+function indiceNomes() {
+  const idx = new Map();
+  for (const t of S.proj.trechos) {
+    const comps = (t.tipo || 'leito') === 'leito' ? (t.compartimentos || []) : [];
+    const alvo = comps.length ? { tipo: 'trecho', id: t.id } : { tipo: 'unidade', id: t.id };
+    for (const n of [t.id, ...(t.apelidos || [])]) if (!idx.has(norm(n))) idx.set(norm(n), alvo);
+    for (const c of comps) {
+      const uid = `${t.id}-${c.sufixo}`;
+      for (const n of [uid, ...(c.apelidos || [])]) if (!idx.has(norm(n))) idx.set(norm(n), { tipo: 'unidade', id: uid });
+    }
+  }
+  return idx;
+}
+function todosDestinos() {
+  const out = [];
+  for (const t of S.proj.trechos) { const us = unidadesDoTrecho(t); out.push(t.id); us.forEach(u => u !== t.id && out.push(u)); }
+  return out;
+}
+function trechoDaUnidade(uid) { return S.res?.unidades?.[uid]?.trecho ?? uid; }
+function guidsDeNomes(nomes) {
+  const tp = new Map(S.proj.trechos.map(t => [t.id, t]));
+  const out = new Set();
+  for (const n of nomes) { const t = tp.get(trechoDaUnidade(n)); (t?.ifc_guids || []).forEach(g => out.add(g)); }
+  return [...out];
+}
+function statusCabo(tag) {
+  const r = S.res?.cabos?.[tag];
+  if (!r) return { st: '–', txt: '' };
+  if (r.erro) return { st: 'PEND', txt: r.erro };
+  if (!r.rota.length) return { st: 'SEM ROTA', txt: 'Cabo sem trechos na rota' };
+  if (r.pendentes.length) return { st: 'PEND', txt: 'Trechos não encontrados: ' + r.pendentes.join(', ') };
+  if (r.segregacao.length) return { st: 'PEND', txt: 'Segregação: ' + r.segregacao.join(', ') };
+  const ruins = r.rota.filter(u => S.res.unidades[u]?.status === 'PEND');
+  if (ruins.length) return { st: 'PEND', txt: 'Passa por trechos reprovados: ' + ruins.join(', ') };
+  return { st: 'OK', txt: '' };
+}
+
+// ---------------------------------------------------------------- edição genérica (data-bind)
+function alvoBind(bind) {
+  const [obj, ...k] = bind.split('|');
+  const p = S.proj;
+  if (obj === 'prem') return [p.premissas, k[0]];
+  if (obj === 'info') return [p.info, k[0]];
+  if (obj === 'proj') return [p, k[0]];
+  if (obj === 'cabo') return [p.cabos[+k[0]], k[1]];
+  if (obj === 'cat') return [p.catalogo[+k[0]], k[1]];
+  if (obj === 'div') return [p.premissas.divisao_ci[+k[0]], +k[1]];
+  if (obj === 'trecho') return [p.trechos.find(t => t.id === k[0]), k[1]];
+  if (obj === 'comp') return [p.trechos.find(t => t.id === k[0]).compartimentos[+k[1]], k[2]];
+  throw new Error('bind ' + bind);
+}
+function lerValor(el) {
+  const t = el.dataset.tipo || 'texto';
+  if (el.type === 'checkbox') return el.checked;
+  const v = el.value;
+  if (t === 'num') return numOu(v);
+  if (t === 'pct') { const x = numOu(v); return x === null ? null : x / 100; }
+  if (t === 'lista') return v.split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+  if (t === 'maius') return v.trim().toUpperCase();
+  return v.trim();
+}
+function inp(bind, valor, { tipo = 'texto', lista, ph = '', w, cls = '' } = {}) {
+  let v = valor;
+  if (tipo === 'pct') v = vazio(valor) ? '' : +(valor * 100).toFixed(4);
+  if (tipo === 'lista') v = (valor || []).join('; ');
+  if (vazio(v)) v = '';
+  return `<input data-bind="${esc(bind)}" data-tipo="${tipo}" value="${esc(v)}" placeholder="${esc(ph)}"${lista ? ` list="${lista}"` : ''}${w ? ` style="width:${w}"` : ''} class="${cls}">`;
+}
+function sel(bind, valor, opcoes) {
+  return `<select data-bind="${esc(bind)}">${opcoes.map(o => { const [v, r] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}"${String(v) === String(valor ?? '') ? ' selected' : ''}>${esc(r)}</option>`; }).join('')}</select>`;
+}
+document.addEventListener('change', e => {
+  const el = e.target.closest('[data-bind]');
+  if (!el || !S.proj) return;
+  const [obj, chave] = alvoBind(el.dataset.bind);
+  if (!obj) return;
+  obj[chave] = lerValor(el);
+  if (el.dataset.bind.startsWith('trecho|') && chave === 'tipo' && obj.tipo === 'eletroduto') obj.compartimentos = [];
+  salvar();
+});
+
+// ---------------------------------------------------------------- render
+const RENDER = {};
+function render() {
+  const a = document.activeElement, key = a?.dataset?.bind;
+  const sel0 = [a?.selectionStart, a?.selectionEnd];
+  const rolagens = $$('[data-rola]').map(el => [el.dataset.rola, el.scrollTop]);
+  const rolMain = $('#conteudo').scrollTop;
+  datalists();
+  $$('#abas a').forEach(x => x.classList.toggle('ativa', x.dataset.aba === S.aba));
+  const modelo = S.aba === 'modelo' && S.proj;
+  $('#conteudo').hidden = !!modelo;
+  $('#aba-modelo').hidden = !modelo;
+  if (!S.proj) { $('#conteudo').innerHTML = `<div class="vazio"><h2>Nenhum projeto aberto</h2><button data-acao="novo">+ Criar projeto</button></div>`; return; }
+  if (modelo) RENDER.modelo(); else $('#conteudo').innerHTML = RENDER[S.aba]();
+  $('#conteudo').scrollTop = rolMain;
+  rolagens.forEach(([k, t]) => { const el = $(`[data-rola="${k}"]`); if (el) el.scrollTop = t; });
+  if (key) {
+    const n = $(`[data-bind="${CSS.escape(key)}"]`);
+    if (n) { n.focus(); try { n.setSelectionRange(...sel0); } catch { /* select */ } }
+  }
+}
+
+// ---------------------------------------------------------------- Painel
+RENDER.painel = () => {
+  const r = S.res.resumo, p = S.proj;
+  const card = (v, rot, cls = '') => `<div class="card ${cls}"><div class="v">${v}</div><div class="r">${rot}</div></div>`;
+  const piores = Object.values(S.res.unidades).filter(u => u.status === 'PEND').sort((a, b) => (b.ocupacao_pct || 0) - (a.ocupacao_pct || 0)).slice(0, 12);
+  const semNada = !p.trechos.length && !p.cabos.length;
+  return `
+  <h2>${esc(p.nome)} <span class="muted">— modo de cálculo: ${r.modo === 'corrigido' ? 'corrigido (NBR 5410)' : 'legado (igual às planilhas)'}</span></h2>
+  ${semNada ? `<div class="card" style="margin-bottom:14px;max-width:820px"><h3>Como começar</h3>
+    <p><b>Opção A — modelo primeiro:</b> importe o IFC das bandejas. Os trechos são criados a partir da TAG dos segmentos;
+    depois cadastre/importe os cabos e monte as rotas (manual ou automática pelo modelo).</p>
+    <p><b>Opção B — rotas primeiro:</b> crie os trechos e cabos aqui (ou importe uma planilha antiga .xlsm / lista de cabos).
+    Quando o IFC ficar pronto, importe-o e use a aba <i>Vínculos</i> para casar os nomes.</p>
+    <button data-acao="imp-ifc">Importar IFC</button> <button class="sec" data-acao="imp-planilha">Importar planilha .xlsm</button>
+    <button class="sec" data-acao="imp-lista">Importar lista de cabos</button> <a class="muted" href="/api/modelo_lista_cabos.xlsx">baixar modelo de lista</a></div>` : ''}
+  <div class="cards">
+    ${card(r.n_trechos, 'trechos (' + r.n_unidades + ' unidades de cálculo)')}
+    ${card(r.unidades_ok, 'unidades OK', 'ok')}
+    ${card(r.unidades_pend, 'unidades com pendência', r.unidades_pend ? 'pend' : 'ok')}
+    ${card(r.unidades_sem_cabos, 'unidades sem cabos')}
+    ${card(r.n_cabos, 'cabos')}
+    ${card(r.cabos_sem_rota, 'cabos sem rota', r.cabos_sem_rota ? 'alerta' : 'ok')}
+    ${card(r.cabos_com_pendencia, 'cabos com trecho não encontrado', r.cabos_com_pendencia ? 'alerta' : 'ok')}
+    ${card(r.cabos_com_erro, 'cabos sem formação no catálogo', r.cabos_com_erro ? 'pend' : 'ok')}
+    ${card(r.cabos_segregacao, 'cabos com conflito de segregação', r.cabos_segregacao ? 'alerta' : 'ok')}
+    ${card(r.trechos_sem_ifc, 'trechos sem elemento no IFC', r.trechos_sem_ifc ? 'alerta' : 'ok')}
+  </div>
+  <div class="duas" style="height:auto">
+   <div class="esq"><h3>Unidades reprovadas (maior ocupação primeiro)</h3>
+    ${piores.length ? `<table class="t"><thead><tr><th>Unidade</th><th>Tipo</th><th>Ocupação</th><th>Carga</th><th>Vol. comb.</th><th>Status</th></tr></thead><tbody>
+    ${piores.map(u => `<tr data-ir-trecho="${esc(u.trecho)}"><td>${esc(u.id)}</td><td>${esc(u.tipo)}</td><td>${barra(u.ocupacao_pct, u.st_ocupacao === 'PEND' ? 'PEND' : 'OK')}</td>
+      <td>${u.tipo === 'leito' ? chip(u.st_geral_carga) : '–'}</td><td>${u.tipo === 'leito' ? chip(u.st_geral_vol) : '–'}</td><td>${chip(u.status)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma unidade reprovada.</p>'}
+   </div>
+   <div class="dir"><h3>Modelo IFC</h3>
+    ${p.ifc ? `<div class="grade"><label>Arquivo</label><div>${esc(p.ifc.nome_original || p.ifc.arquivo)}</div>
+      <label>Schema</label><div>${esc(p.ifc.schema)}</div><label>Importado em</label><div>${esc((p.ifc.importado_em || '').replace('T', ' '))}</div>
+      <label>Elementos</label><div>${Object.entries(p.ifc.diagnostico?.contagem || {}).map(([k, v]) => `<span class="chip">${esc(k)}: ${v}</span>`).join('')}</div>
+      <label>Conexões</label><div>${p.ifc.n_conexoes}</div></div>
+      ${(p.ifc.diagnostico?.avisos || []).length ? `<h3>Avisos da leitura</h3><ul class="lista-av">${p.ifc.diagnostico.avisos.slice(0, 8).map(a => `<li class="aviso-linha">${esc(a)}</li>`).join('')}</ul>` : ''}`
+      : '<p class="muted">Nenhum IFC importado.</p>'}
+    <h3>Histórico</h3><ul class="lista-av">${(p.historico || []).slice(-8).reverse().map(h => `<li class="muted">${esc((h.quando || '').replace('T', ' '))} — ${esc(h.acao)}</li>`).join('') || '<li class="muted">–</li>'}</ul>
+   </div></div>`;
+};
+
+// ---------------------------------------------------------------- Trechos
+RENDER.trechos = () => {
+  const f = norm(S.filtroT);
+  const lst = S.proj.trechos.filter(t => (!f || norm(t.id).includes(f) || norm(t.aplicacao).includes(f) || (t.apelidos || []).some(a => norm(a).includes(f)))
+    && (!S.filtroStT || (S.filtroStT === 'SEMIFC' ? !(t.ifc_guids || []).length : (S.res.trechos[t.id]?.status || '') === S.filtroStT)));
+  const linhas = lst.map(t => {
+    const r = S.res.trechos[t.id] || {};
+    const dim = t.tipo === 'eletroduto' ? (t.diametro_pol || fmt(t.diametro_mm, 0) + ' mm') : fmt(t.largura, 0);
+    return `<tr data-trecho="${esc(t.id)}" class="${S.selTrecho === t.id ? 'sel' : ''}"><td><b>${esc(t.id)}</b>${(t.compartimentos || []).length && t.tipo !== 'eletroduto' ? ` <span class="chip">${t.compartimentos.length} comp.</span>` : ''}</td>
+      <td>${esc(t.tipo)}</td><td>${esc(t.aplicacao)}</td><td class="num">${dim}</td><td class="num">${fmt(t.comprimento, 2)}</td>
+      <td class="num">${r.n_cabos ?? 0}</td><td>${barra(r.ocupacao_pct, r.status)}</td><td>${chip(r.status)}</td>
+      <td>${(t.ifc_guids || []).length ? `<span title="${t.ifc_guids.length} elementos">✓</span>` : t.ausente_no_ifc ? '<span class="aviso-linha" title="não está mais no IFC">ausente</span>' : '–'}</td></tr>`;
+  }).join('');
+  return `<div class="duas"><div class="esq" data-rola="trechos">
+    <div class="filtros"><input id="filtro-trechos" placeholder="Filtrar trecho / aplicação…" value="${esc(S.filtroT)}">
+      <select id="filtro-st-trechos">${[['', 'Todos'], ['PEND', 'Reprovados'], ['OK', 'OK'], ['SEM CABOS', 'Sem cabos'], ['SEMIFC', 'Sem IFC']].map(([v, r]) => `<option value="${v}"${S.filtroStT === v ? ' selected' : ''}>${r}</option>`).join('')}</select>
+      <span class="muted">${lst.length} de ${S.proj.trechos.length}</span><span style="flex:1"></span>
+      <button data-acao="novo-trecho">+ Novo trecho</button></div>
+    <table class="t"><thead><tr><th>Trecho</th><th>Tipo</th><th>Aplic.</th><th class="num">Larg./Ø</th><th class="num">Compr. [m]</th><th class="num">Cabos</th><th>Ocupação</th><th>Status</th><th>IFC</th></tr></thead>
+    <tbody>${linhas || '<tr><td colspan="9" class="muted">Nenhum trecho.</td></tr>'}</tbody></table></div>
+    <div class="dir" data-rola="det-trecho">${detalheTrecho()}</div></div>`;
+};
+
+function detalheTrecho() {
+  const t = S.proj.trechos.find(x => x.id === S.selTrecho);
+  if (!t) return '<p class="muted">Selecione um trecho na lista.</p>';
+  const b = k => `trecho|${t.id}|${k}`;
+  const ehLeito = (t.tipo || 'leito') === 'leito';
+  const us = unidadesDoTrecho(t).map(u => S.res.unidades[u]).filter(Boolean);
+  const comps = t.compartimentos || [];
+  return `<div style="display:flex;gap:8px;align-items:center"><h2 style="margin:0;flex:1">${esc(t.id)}</h2>
+    ${(t.ifc_guids || []).length ? `<button class="sec peq" data-acao="ver3d-trecho" data-id="${esc(t.id)}">Ver no 3D</button>` : ''}
+    <button class="perigo peq" data-acao="excluir-trecho" data-id="${esc(t.id)}">Excluir</button></div>
+    <p class="muted">${t.origem === 'ifc' ? 'Criado a partir do IFC' : 'Criado manualmente / planilha'}${(t.ifc_guids || []).length ? ` · ${t.ifc_guids.length} elementos IFC, ${t.n_segmentos ?? '?'} segmentos` : ''}${(t.partes || 1) > 1 ? ` · <span class="aviso-linha">${t.partes} partes desconectadas no modelo</span>` : ''}</p>
+    <div class="grade">
+      <label>Nome (TAG)</label><div style="display:flex;gap:6px"><input id="novo-nome-trecho" value="${esc(t.id)}"><button class="sec peq" data-acao="renomear" data-id="${esc(t.id)}">Renomear</button></div>
+      <label>Tipo</label>${sel(b('tipo'), t.tipo || 'leito', [['leito', 'Leito / eletrocalha'], ['eletroduto', 'Eletroduto']])}
+      <label>Aplicação</label>${inp(b('aplicacao'), t.aplicacao, { tipo: 'maius', lista: 'dl-aplic-trecho', ph: 'MT, BT, CT, INST, C/I' })}
+      ${ehLeito ? `<label>Largura [mm]</label>${inp(b('largura'), t.largura, { tipo: 'num' })}<label>Altura [mm]</label>${inp(b('altura'), t.altura, { tipo: 'num' })}`
+      : `<label>Diâmetro nominal</label>${inp(b('diametro_pol'), t.diametro_pol, { ph: 'ex.: 1.1/2"' })}<label>Diâmetro interno [mm]</label>${inp(b('diametro_mm'), t.diametro_mm, { tipo: 'num' })}`}
+      <label>Comprimento [m]</label>${inp(b('comprimento'), t.comprimento, { tipo: 'num' })}
+      <label>Peso próprio [kg/m]</label>${inp(b('carga_propria'), t.carga_propria, { tipo: 'num', ph: String(S.proj.premissas.carga_propria_padrao) })}
+      <label>Reserva (sobrepõe) [%]</label>${inp(b('ov_reserva'), t.ov_reserva, { tipo: 'pct', ph: fmt((ehLeito ? S.proj.premissas.reserva_leito : S.proj.premissas.reserva_eletroduto) * 100, 0) })}
+      ${ehLeito ? `<label>Camadas (sobrepõe)</label>${inp(b('ov_camadas'), t.ov_camadas, { tipo: 'num', ph: String(S.proj.premissas.camadas) })}
+      <label>Carga adm. [kg/m/100mm]</label>${inp(b('ov_kg_m_100mm'), t.ov_kg_m_100mm, { tipo: 'num', ph: String(S.proj.premissas.kg_m_100mm) })}
+      <label>Vol. comb. máx [dm³/m]</label>${inp(b('ov_vol_comb'), t.ov_vol_comb, { tipo: 'num', ph: String(S.proj.premissas.vol_comb_max) })}` : ''}
+      <label>Apelidos</label>${inp(b('apelidos'), t.apelidos, { tipo: 'lista', ph: 'outros nomes usados nas rotas (separe com ;)' })}
+      <label>Observação</label>${inp(b('obs'), t.obs)}
+    </div>
+    ${ehLeito ? `<h3>Compartimentos (septo divisor) <button class="sec peq" data-acao="add-comp" data-id="${esc(t.id)}">+ compartimento</button>
+      ${comps.length === 2 || /^C\s*\/\s*I$/i.test(t.aplicacao || '') ? `<button class="sec peq" data-acao="dividir-ci" data-id="${esc(t.id)}" title="larguras C/I pela tabela das Premissas">Dividir C/I pela tabela</button>` : ''}</h3>
+      ${comps.length ? `<table class="t"><thead><tr><th>Sufixo</th><th>Largura [mm]</th><th>Aplicação</th><th>Apelidos</th><th></th></tr></thead><tbody>
+      ${comps.map((c, i) => `<tr><td>${inp(`comp|${t.id}|${i}|sufixo`, c.sufixo, { tipo: 'maius' })}</td><td>${inp(`comp|${t.id}|${i}|largura`, c.largura, { tipo: 'num' })}</td>
+        <td>${inp(`comp|${t.id}|${i}|aplicacao`, c.aplicacao, { tipo: 'maius', lista: 'dl-aplic-trecho' })}</td><td>${inp(`comp|${t.id}|${i}|apelidos`, c.apelidos, { tipo: 'lista' })}</td>
+        <td><button class="perigo peq" data-acao="del-comp" data-id="${esc(t.id)}" data-i="${i}">✕</button></td></tr>`).join('')}</tbody></table>
+        <p class="muted">Cada compartimento é calculado separadamente (ex.: C/I → C e I). Cabos citando o trecho inteiro vão para o compartimento da sua família.</p>` : '<p class="muted">Sem divisão — o leito é calculado inteiro.</p>'}` : ''}
+    ${us.map(u => blocoUnidade(u)).join('')}`;
+}
+
+function blocoUnidade(u) {
+  const cabos = u.cabos || [];
+  const linhaRes = u.tipo === 'leito'
+    ? `<table class="t" style="margin:6px 0"><thead><tr><th>Verificação</th><th class="num">Valor</th><th class="num">%</th><th>Status</th></tr></thead><tbody>
+      <tr><td>Ocupação (largura)</td><td class="num">${fmt(u.ocupacao_mm, 1)} / ${fmt(u.largura, 0)} mm</td><td class="num">${pct(u.ocupacao_pct)}</td><td>${chip(u.st_ocupacao)}</td></tr>
+      <tr><td>Reserva</td><td class="num">${fmt(u.reserva_mm, 1)} mm</td><td class="num">${pct(u.reserva_pct)}</td><td>${chip(u.st_reserva)}</td></tr>
+      <tr><td>Camadas necessárias</td><td class="num">${fmt(u.camadas_necessarias, 0)}</td><td></td><td></td></tr>
+      <tr><td>Carga (cabos + leito)</td><td class="num">${fmt(u.carga_kg_m, 2)} kg/m</td><td class="num">${pct(u.carga_pct)}</td><td>${chip(u.st_carga)}</td></tr>
+      <tr><td>Carga c/ reserva</td><td class="num">${fmt(u.reserva_100_kg_m, 2)} kg/m</td><td class="num">${pct(u.reserva_carga_pct)}</td><td>${chip(u.st_reserva_carga)}</td></tr>
+      <tr><td>Volume combustível</td><td class="num">${fmt(u.vol_comb, 3)} dm³/m</td><td class="num">${pct(u.vol_comb_pct)}</td><td>${chip(u.st_vol_comb)}</td></tr></tbody></table>`
+    : `<table class="t" style="margin:6px 0"><thead><tr><th>Verificação</th><th class="num">Valor</th><th class="num">%</th><th>Status</th></tr></thead><tbody>
+      <tr><td>Ocupação (área)</td><td class="num">${fmt(u.ocupacao_mm2, 1)} mm²</td><td class="num">${pct(u.ocupacao_pct)}</td><td>${chip(u.st_ocupacao)}</td></tr>
+      <tr><td>Reserva</td><td class="num">${fmt(u.reserva_mm2, 1)} mm²</td><td class="num">${pct(u.reserva_pct)}</td><td>${chip(u.st_reserva)}</td></tr></tbody></table>`;
+  return `<h3>${u.compartimento ? 'Compartimento ' + esc(u.compartimento) + ' — ' : 'Resultado — '}${esc(u.aplicacao || 's/ aplicação')} ${chip(u.status)}</h3>
+    ${linhaRes}${corte(u)}
+    <div style="display:flex;gap:6px;align-items:center;margin:6px 0"><b style="flex:1">Cabos neste ${u.compartimento ? 'compartimento' : 'trecho'} (${cabos.length})</b>
+      <input list="dl-cabos" placeholder="TAG do cabo…" data-add-cabo="${esc(u.id)}" style="width:170px"><button class="peq" data-acao="add-cabo-unid" data-id="${esc(u.id)}">Adicionar</button></div>
+    ${cabos.length ? `<table class="t"><thead><tr><th>TAG</th><th>Aplic.</th><th>Formação</th><th class="num">Ø ext [mm]</th><th class="num">Larg. [mm]</th><th></th></tr></thead><tbody>
+    ${cabos.map(tag => { const c = S.proj.cabos.find(x => x.tag === tag) || {}; const r = S.res.cabos[tag] || {};
+      return `<tr><td>${esc(tag)}</td><td>${esc(c.aplicacao)}</td><td>${esc((c.n_cabos || 1) + '× ' + (c.n_condutores ?? '?') + '×' + (c.secao ?? '?'))}${c.montagem === 'T' ? ' trif.' : ''}</td>
+      <td class="num">${fmt(r.d_externo, 1)}</td><td class="num">${fmt(r.largura_mm, 1)}</td><td><button class="sec peq" data-acao="rota" data-tag="${esc(tag)}">rota</button>
+      <button class="perigo peq" data-acao="tirar-cabo" data-tag="${esc(tag)}" data-id="${esc(u.id)}">✕</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="muted">Nenhum cabo.</p>'}`;
+}
+
+function corte(u) {
+  const cabos = (u.cabos || []).map(t => [S.proj.cabos.find(c => c.tag === t) || {}, S.res.cabos[t] || {}]).filter(([, r]) => r.d_externo);
+  if (u.tipo === 'eletroduto') {
+    const D = u.diametro_mm || 0; if (!D) return '';
+    const fr = Math.min(u.ocupacao_pct || 0, 1.5);
+    return `<svg class="corte" viewBox="-60 -60 120 120" style="height:130px"><circle r="50" fill="#fff" stroke="#44546a" stroke-width="2"/>
+      <circle r="${50 * Math.sqrt(Math.min(fr, 1))}" fill="${u.st_ocupacao === 'PEND' ? '#e0666688' : '#6aa84f88'}"/>
+      <text y="4" text-anchor="middle" font-size="9">${pct(u.ocupacao_pct)} da seção</text></svg>`;
+  }
+  const W = u.largura || 0; if (!W) return '';
+  // desenho ilustrativo: cabos lado a lado (trifólio em triângulo), escala real em mm
+  const itens = [];
+  let x = 0, ymax = 0;
+  for (const [c, r] of cabos) {
+    const d = r.d_externo, n = Math.max(1, Math.round(c.n_cabos || 1));
+    const cor = CORES_APLIC[(c.aplicacao || '').startsWith('MT') ? 'MT' : (c.aplicacao || '').startsWith('INST') ? 'INST' : (c.aplicacao || '').startsWith('CT') ? 'CT' : 'BT'];
+    if ((c.montagem || 'L').toUpperCase() === 'T') {
+      for (let i = 0; i < n; i += 3) {
+        itens.push(`<circle cx="${x + d / 2}" cy="${-d / 2}" r="${d / 2}" fill="${cor}" fill-opacity=".75"><title>${esc(c.tag)}</title></circle>`);
+        if (i + 1 < n) itens.push(`<circle cx="${x + 1.5 * d}" cy="${-d / 2}" r="${d / 2}" fill="${cor}" fill-opacity=".75"><title>${esc(c.tag)}</title></circle>`);
+        if (i + 2 < n) itens.push(`<circle cx="${x + d}" cy="${-d / 2 - d * 0.866}" r="${d / 2}" fill="${cor}" fill-opacity=".75"><title>${esc(c.tag)}</title></circle>`);
+        x += 2 * d; ymax = Math.max(ymax, d * 1.87);
+      }
+    } else {
+      for (let i = 0; i < n; i++) { itens.push(`<circle cx="${x + d / 2}" cy="${-d / 2}" r="${d / 2}" fill="${cor}" fill-opacity=".75"><title>${esc(c.tag)}</title></circle>`); x += d; }
+      ymax = Math.max(ymax, d);
+    }
+  }
+  const H = Math.max(ymax * 1.3, W * 0.12, 30);
+  const L = Math.max(W, x) * 1.04;
+  const ocup = u.ocupacao_mm || 0;
+  return `<svg class="corte" viewBox="${-L * 0.02} ${-H * 1.15} ${L} ${H * 1.35}" style="height:120px" preserveAspectRatio="xMidYMid meet">
+    <rect x="0" y="${-H}" width="${W}" height="${H}" fill="none" stroke="#44546a" stroke-width="${L / 300}"/>
+    <rect x="0" y="${H * 0.03}" width="${Math.min(ocup, L)}" height="${H * 0.1}" fill="${u.st_ocupacao === 'PEND' ? '#e06666' : '#6aa84f'}"><title>ocupação calculada ${fmt(ocup, 1)} mm</title></rect>
+    ${itens.join('')}
+    ${x > W ? `<line x1="${W}" x2="${W}" y1="${-H}" y2="${H * 0.15}" stroke="#c00000" stroke-dasharray="${L / 100}" stroke-width="${L / 400}"/>` : ''}
+  </svg><div class="muted">Desenho ilustrativo (cabos lado a lado). Barra inferior = ocupação calculada pela regra da planilha.</div>`;
+}
+
+// ---------------------------------------------------------------- Cabos
+RENDER.cabos = () => {
+  const f = norm(S.filtroC);
+  const lin = [];
+  S.proj.cabos.forEach((c, i) => {
+    const r = S.res.cabos[c.tag] || {}; const st = statusCabo(c.tag);
+    if (f && !(norm(c.tag).includes(f) || norm(c.aplicacao).includes(f) || (c.rota || []).some(x => norm(x).includes(f)) || norm(c.origem).includes(f) || norm(c.destino).includes(f))) return;
+    if (S.filtroStC && (S.filtroStC === 'OK' ? st.st !== 'OK' : st.st === 'OK')) return;
+    const b = k => `cabo|${i}|${k}`;
+    const rotaTxt = (c.rota || []).map(x => `<span class="chip${(r.pendentes || []).includes(x) ? ' ruim' : ''}">${esc(x)}</span>`).join('') + (c.rota_pendente || []).map(x => `<span class="chip ruim" title="texto da rota original sem trecho">${esc(x)}</span>`).join('');
+    lin.push(`<tr><td style="min-width:120px">${inp(b('tag'), c.tag)}</td><td style="min-width:95px">${inp(b('aplicacao'), c.aplicacao, { tipo: 'maius', lista: 'dl-aplic-cabo' })}</td>
+      <td style="width:62px">${inp(b('n_cabos'), c.n_cabos, { tipo: 'num' })}</td><td style="width:62px">${inp(b('n_condutores'), c.n_condutores, { tipo: 'num' })}</td>
+      <td style="width:70px">${inp(b('secao'), c.secao, { tipo: 'num' })}</td><td style="width:54px">${sel(b('montagem'), (c.montagem || 'L').toUpperCase(), [['L', 'L'], ['T', 'T']])}</td>
+      <td style="min-width:90px">${inp(b('origem'), c.origem)}</td><td style="min-width:90px">${inp(b('destino'), c.destino)}</td>
+      <td style="cursor:pointer;min-width:200px" data-acao="rota" data-tag="${esc(c.tag)}" title="clique para editar a rota">${rotaTxt || '<span class="muted">(definir rota)</span>'}</td>
+      <td class="num">${fmt(r.comprimento_circuito, 1)}</td><td class="num">${fmt(r.d_externo, 1)}</td>
+      <td title="${esc(st.txt)}">${chip(st.st)}</td><td><button class="perigo peq" data-acao="del-cabo" data-i="${i}">✕</button></td></tr>`);
+  });
+  return `<div class="filtros"><input id="filtro-cabos" placeholder="Filtrar TAG, aplicação, trecho…" value="${esc(S.filtroC)}">
+    <select id="filtro-st-cabos">${[['', 'Todos'], ['PEND', 'Com pendência'], ['OK', 'OK']].map(([v, r]) => `<option value="${v}"${S.filtroStC === v ? ' selected' : ''}>${r}</option>`).join('')}</select>
+    <span class="muted">${lin.length} de ${S.proj.cabos.length}</span><span style="flex:1"></span>
+    <a class="muted" href="/api/modelo_lista_cabos.xlsx">modelo de lista (.xlsx)</a>
+    <button class="sec" data-acao="imp-lista">Importar lista</button><button data-acao="novo-cabo">+ Novo cabo</button></div>
+  <div data-rola="cabos"><table class="t"><thead><tr><th>TAG</th><th>Aplicação</th><th title="nº de cabos do circuito">Nº cabos</th><th title="nº de condutores (ou pares/ternas)">Nº cond.</th><th>Seção [mm²]</th><th title="L = linear, T = trifólio">Mont.</th>
+    <th>Origem</th><th>Destino</th><th>Rota</th><th class="num">Compr. [m]</th><th class="num">Ø ext</th><th>Status</th><th></th></tr></thead>
+    <tbody>${lin.join('') || '<tr><td colspan="13" class="muted">Nenhum cabo.</td></tr>'}</tbody></table></div>`;
+};
+
+// editor de rota (modal)
+function abrirRota(tag) {
+  const c = S.proj.cabos.find(x => x.tag === tag);
+  if (!c) return;
+  const r = c.rota || [];
+  S.rotaEd = { tag, rota: [...r], de: r[0] ? trechoDaUnidade(r[0]) : '', ate: r.length > 1 ? trechoDaUnidade(r[r.length - 1]) : '',
+    seg: true, ponte: S.ultimaPonte ?? 1.5 };
+  desenharRota();
+}
+function desenharRota(msg = '') {
+  const ed = S.rotaEd, c = S.proj.cabos.find(x => x.tag === ed.tag);
+  if ($('#ra-de')) { ed.de = $('#ra-de').value.trim(); ed.ate = $('#ra-ate').value.trim(); ed.seg = $('#ra-seg').checked; ed.ponte = numOu($('#ra-ponte').value, 0); }
+  const idx = indiceNomes();
+  const nomes = S.proj.trechos.map(t => t.id);
+  modal(`<h2>Rota do cabo ${esc(ed.tag)} <span class="muted">${esc(c.aplicacao || '')}</span></h2>
+    <div class="duas" style="height:auto"><div class="esq">
+      <ol class="rota-lista">${ed.rota.map((x, i) => `<li>${idx.has(norm(x)) ? esc(x) : `<span class="chip ruim" title="não existe no projeto">${esc(x)}</span>`}
+        <button class="sec peq" data-acao="rota-sobe" data-i="${i}">↑</button><button class="sec peq" data-acao="rota-desce" data-i="${i}">↓</button>
+        <button class="perigo peq" data-acao="rota-tira" data-i="${i}">✕</button></li>`).join('') || '<li class="muted">Rota vazia</li>'}</ol>
+      ${(c.rota_pendente || []).length ? `<p class="aviso-linha">Texto da rota original sem trecho correspondente: ${c.rota_pendente.map(esc).join(', ')} <button class="sec peq" data-acao="rota-limpa-pend">descartar</button></p>` : ''}
+      <div style="display:flex;gap:6px"><input id="rota-add" list="dl-destinos" placeholder="Trecho (digite para buscar)…" style="flex:1"><button data-acao="rota-add">Adicionar</button></div>
+      <p class="muted">Pode colar vários separados por ; ou quebra de linha.</p>
+      <div style="display:flex;gap:6px;margin-top:8px"><button class="sec" data-acao="rota-ordenar">Ordenar pela conectividade do modelo</button>
+      <button class="sec" data-acao="rota-3d">Ver no 3D</button></div>
+    </div><div class="dir" style="min-width:300px">
+      <h3 style="margin-top:0">Rota automática (menor caminho no IFC)</h3>
+      <div class="grade" style="grid-template-columns:70px 1fr"><label>De</label><input id="ra-de" list="dl-trechos" value="${esc(ed.de)}">
+      <label>Até</label><input id="ra-ate" list="dl-trechos" value="${esc(ed.ate)}">
+      <label></label><label><input type="checkbox" id="ra-seg"${ed.seg ? ' checked' : ''}> respeitar segregação (${esc(c.aplicacao || 'sem aplicação')})</label>
+      <label>Lacunas</label><label>pular lacunas do modelo até <input id="ra-ponte" type="number" step="0.1" min="0" value="${esc(ed.ponte)}" style="width:60px"> m</label></div>
+      <button data-acao="rota-auto" style="margin-top:8px">Calcular rota</button>
+      <p class="muted">Usa as conexões entre segmentos e conexões do IFC. Trechos de outra família são evitados quando a segregação está marcada.
+      Lacunas = pontas de bandeja próximas mas não conectadas no modelo (são usadas só se necessário e avisadas).</p>
+    </div></div>
+    ${msg ? `<p class="aviso-linha">${msg}</p>` : ''}
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px"><button class="sec" data-acao="fechar-modal">Cancelar</button><button data-acao="rota-salvar">Aplicar rota</button></div>
+    <datalist id="dl-trechos">${nomes.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`);
+}
+
+// ---------------------------------------------------------------- Modelo 3D
+async function garantirViewer() {
+  if (!S.proj.ifc?.glb) return false;
+  if (!S.viewer) {
+    try {
+      const { Visualizador } = await import('./viewer.js');
+      S.viewer = new Visualizador($('#viewer'), g => { S.sel3d = g; RENDER.modelo(); });
+    } catch (e) {
+      $('#viewer').innerHTML = `<div class="vazio">Não foi possível carregar o visualizador 3D (three.js via internet).<br><span class="muted">${esc(e.message)}</span></div>`;
+      S.viewer = false; return false;
+    }
+  }
+  if (S.viewer === false) return false;
+  const url = `/api/projetos/${S.pid}/modelo.glb?v=${encodeURIComponent(S.proj.ifc.importado_em || '')}`;
+  if (S.viewerUrl !== url) {
+    S.viewerUrl = url;
+    try { await S.viewer.carregar(url); } catch (e) { aviso('Erro ao carregar o modelo 3D: ' + e.message, true); }
+  }
+  return true;
+}
+function corElemento(g) {
+  const ifcEl = S.proj.ifc?.elementos?.[g];
+  const r = S.res.elementos[g];
+  const destacado = S.destaque && S.destaque.has(g);
+  if (S.destaque && !destacado) return { cor: '#c9d0d8', opac: ifcEl ? 0.25 : 0.06, visivel: S.contexto3d || !!ifcEl };
+  if (!ifcEl) return { cor: '#d5d9de', opac: 0.12, visivel: S.contexto3d };
+  if (ifcEl[0] === 'suporte') return { cor: '#9aa5b1', opac: 0.6 };
+  if (destacado && S.modo3d === 'status') return { cor: '#1f6feb', opac: 1 };
+  if (!r) return { cor: '#bfc6cf', opac: 0.9 };
+  if (S.modo3d === 'ocupacao') {
+    const v = r.ocupacao_pct; if (vazio(v)) return { cor: '#bfc6cf', opac: 0.9 };
+    const cor = v > 1 ? '#c00000' : v > 0.8 ? '#e69138' : v > 0.5 ? '#f1c232' : v > 0.2 ? '#93c47d' : '#38761d';
+    return { cor, opac: 1 };
+  }
+  if (S.modo3d === 'aplicacao') {
+    const t = S.proj.trechos.find(x => x.id === r.trecho.split(' / ')[0]);
+    return { cor: CORES_APLIC[(t?.aplicacao || '').toUpperCase()] || '#999999', opac: 1 };
+  }
+  return { cor: r.status === 'OK' ? '#6aa84f' : r.status === 'PEND' ? '#e06666' : '#b7bec7', opac: 1 };
+}
+RENDER.modelo = async () => {
+  const pn = $('#painel-3d');
+  if (!S.proj.ifc?.glb) { pn.innerHTML = ''; $('#viewer').innerHTML = `<div class="vazio">Importe um IFC para ver o modelo 3D.<br><button data-acao="imp-ifc">Importar IFC</button></div>`; return; }
+  const g = S.sel3d, e = g && S.proj.ifc.elementos[g], r = g && S.res.elementos[g];
+  const legenda = S.modo3d === 'ocupacao' ? [['#38761d', '≤20%'], ['#93c47d', '≤50%'], ['#f1c232', '≤80%'], ['#e69138', '≤100%'], ['#c00000', '>100%'], ['#bfc6cf', 'sem cálculo']]
+    : S.modo3d === 'aplicacao' ? Object.entries(CORES_APLIC) : [['#6aa84f', 'OK'], ['#e06666', 'Pendente'], ['#b7bec7', 'Sem cabos / sem trecho'], ['#9aa5b1', 'Suporte'], ['#1f6feb', 'Destaque']];
+  pn.innerHTML = `<h3 style="margin-top:0">Visualização</h3>
+    <div class="grade" style="grid-template-columns:90px 1fr"><label>Colorir por</label><select id="modo3d">${[['status', 'Status'], ['ocupacao', 'Ocupação %'], ['aplicacao', 'Aplicação']].map(([v, r2]) => `<option value="${v}"${S.modo3d === v ? ' selected' : ''}>${r2}</option>`).join('')}</select>
+    <label>Contexto</label><label><input type="checkbox" id="ctx3d"${S.contexto3d ? ' checked' : ''}> mostrar demais elementos</label></div>
+    <div class="legenda">${legenda.map(([c, t]) => `<span><i style="background:${c}"></i>${esc(t)}</span>`).join('')}</div>
+    <h3>Destacar</h3><div style="display:flex;gap:6px"><input id="busca3d" list="dl-busca3d" placeholder="trecho ou TAG de cabo" style="flex:1"><button class="peq" data-acao="destacar">Ir</button></div>
+    ${S.destaque ? `<p class="muted">${esc(S.destaqueNome || '')} — ${S.destaque.size} elementos <button class="sec peq" data-acao="limpar-destaque">limpar</button> <button class="sec peq" data-acao="enquadrar-destaque">enquadrar</button></p>` : ''}
+    <button class="sec peq" data-acao="enquadrar">Enquadrar tudo</button>
+    <h3>Seleção</h3>
+    ${e ? `<div class="grade" style="grid-template-columns:90px 1fr"><label>Categoria</label><div>${esc(e[0])} (${esc(e[1])})</div>
+      <label>Nome</label><div>${esc(e[2])}</div><label>TAG</label><div>${esc(e[3] || '–')}</div><label>Trecho</label><div>${esc(r?.trecho || e[4] || '–')}</div>
+      <label>Status</label><div>${r ? chip(r.status) + ' ' + pct(r.ocupacao_pct) : '–'}</div><label>GlobalId</label><div class="muted">${esc(g)}</div></div>
+      ${(r?.trecho || e[4]) ? `<button class="peq" data-ir-trecho="${esc((r?.trecho || e[4]).split(' / ')[0])}">Abrir trecho</button>` : ''}`
+      : g ? `<p class="muted">Elemento de contexto (${esc(g)})</p>` : '<p class="muted">Clique em um elemento do modelo.</p>'}
+    <datalist id="dl-busca3d">${S.proj.trechos.map(t => `<option value="${esc(t.id)}">`).join('')}${S.proj.cabos.map(c => `<option value="${esc(c.tag)}">`).join('')}</datalist>`;
+  if (await garantirViewer()) S.viewer.colorir(corElemento);
+};
+function destacar(nome) {
+  nome = (nome || '').trim(); if (!nome) return;
+  const cabo = S.proj.cabos.find(c => norm(c.tag) === norm(nome));
+  let guids, rot;
+  if (cabo) { guids = guidsDeNomes(S.res.cabos[cabo.tag]?.rota || []); rot = 'Cabo ' + cabo.tag; }
+  else {
+    const t = S.proj.trechos.find(x => norm(x.id) === norm(nome) || (x.apelidos || []).some(a => norm(a) === norm(nome)));
+    if (!t) { aviso('Não encontrado: ' + nome, true); return; }
+    guids = t.ifc_guids || []; rot = 'Trecho ' + t.id;
+  }
+  if (!guids.length) { aviso(rot + ' não tem elementos no IFC.', true); return; }
+  S.destaque = new Set(guids); S.destaqueNome = rot;
+  S.aba = 'modelo'; render();
+  setTimeout(() => S.viewer && S.viewer.enquadrar(guids), 50);
+}
+
+// ---------------------------------------------------------------- Vínculos e pendências
+RENDER.vinculos = () => {
+  if (!S.vinculos) { api('GET', `/api/projetos/${S.pid}/vinculos`).then(v => { S.vinculos = v; render(); }).catch(e => aviso(e.message, true)); return '<p class="muted">Carregando…</p>'; }
+  const temIfc = !!S.proj.ifc;
+  const alvos = todosDestinos().filter(n => { const t = S.proj.trechos.find(x => x.id === trechoDaUnidade(n)); return (t?.ifc_guids || []).length; });
+  const semIfc = Object.entries(S.vinculos).filter(([id]) => S.proj.trechos.some(t => t.id === id));
+  const cabosPend = S.proj.cabos.filter(c => (S.res.cabos[c.tag]?.pendentes || []).length);
+  const cabosErro = S.proj.cabos.filter(c => S.res.cabos[c.tag]?.erro);
+  const cabosSeg = S.proj.cabos.filter(c => (S.res.cabos[c.tag]?.segregacao || []).length);
+  const ausentes = S.proj.trechos.filter(t => t.ausente_no_ifc);
+  return `<h2>Vínculos e pendências</h2>
+  <h3>Trechos sem elemento no IFC (${semIfc.length})</h3>
+  ${!temIfc ? '<p class="muted">Importe o IFC para poder vincular os trechos criados manualmente/planilha aos trechos do modelo.</p>' : semIfc.length ? `
+  <p class="muted">Vincular junta o trecho ao trecho/compartimento do modelo: as rotas passam a apontar para o destino e o nome antigo vira apelido.</p>
+  <table class="t"><thead><tr><th>Trecho do projeto</th><th>Cabos</th><th>Vincular a (sugestões primeiro)</th><th></th></tr></thead><tbody>
+  ${semIfc.map(([id, sug], k) => `<tr><td><b>${esc(id)}</b></td><td class="num">${S.res.trechos[id]?.n_cabos ?? 0}</td>
+    <td><select id="vinc-${k}">${[...sug, '──────────', ...alvos.filter(a => !sug.includes(a))].map(a => `<option${a.startsWith('───') ? ' disabled' : ''}>${esc(a)}</option>`).join('')}</select></td>
+    <td><button class="peq" data-acao="vincular" data-id="${esc(id)}" data-k="${k}">Vincular</button> <button class="sec peq" data-ir-trecho="${esc(id)}">abrir</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Todos os trechos têm elementos no IFC.</p>'}
+  ${ausentes.length ? `<h3>Trechos que sumiram do IFC na última importação (${ausentes.length})</h3><p>${ausentes.map(t => `<span class="chip ruim" data-ir-trecho="${esc(t.id)}" style="cursor:pointer">${esc(t.id)}</span>`).join('')}</p>` : ''}
+  <h3>Cabos com trecho não encontrado na rota (${cabosPend.length})</h3>
+  ${cabosPend.length ? `<table class="t"><thead><tr><th>Cabo</th><th>Itens não encontrados</th><th></th></tr></thead><tbody>${cabosPend.map(c => `<tr><td>${esc(c.tag)}</td>
+    <td>${S.res.cabos[c.tag].pendentes.map(x => `<span class="chip ruim">${esc(x)}</span>`).join('')}</td><td><button class="sec peq" data-acao="rota" data-tag="${esc(c.tag)}">editar rota</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum.</p>'}
+  <h3>Cabos sem formação no catálogo (${cabosErro.length})</h3>
+  ${cabosErro.length ? `<table class="t"><thead><tr><th>Cabo</th><th>Chave procurada</th><th>Erro</th><th></th></tr></thead><tbody>${cabosErro.map(c => `<tr><td>${esc(c.tag)}</td><td>${esc(S.res.cabos[c.tag].chave)}</td>
+    <td class="aviso-linha">${esc(S.res.cabos[c.tag].erro)}</td><td>${S.res.cabos[c.tag].chave ? `<button class="sec peq" data-acao="cat-add" data-cod="${esc(S.res.cabos[c.tag].chave)}">criar no catálogo</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum.</p>'}
+  <h3>Conflitos de segregação (${cabosSeg.length})</h3>
+  ${cabosSeg.length ? `<table class="t"><thead><tr><th>Cabo</th><th>Aplicação</th><th>Trechos incompatíveis</th><th></th></tr></thead><tbody>${cabosSeg.map(c => `<tr><td>${esc(c.tag)}</td><td>${esc(c.aplicacao)}</td>
+    <td>${S.res.cabos[c.tag].segregacao.map(x => `<span class="chip ruim">${esc(x)} (${esc(S.res.unidades[x]?.aplicacao)})</span>`).join('')}</td><td><button class="sec peq" data-acao="rota" data-tag="${esc(c.tag)}">editar rota</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum.</p>'}`;
+};
+
+// ---------------------------------------------------------------- Premissas
+RENDER.premissas = () => {
+  const p = S.proj.premissas, i = S.proj.info;
+  return `<div class="duas" style="height:auto"><div class="esq" style="max-width:640px"><h2>Premissas de cálculo</h2>
+    <div class="grade" style="grid-template-columns:260px 1fr">
+      <label>Modo de cálculo</label>${sel('prem|modo', p.modo, [['legado', 'Legado — reproduz as planilhas'], ['corrigido', 'Corrigido — NBR 5410 e correções']])}
+      <label>Reserva em leitos [%]</label>${inp('prem|reserva_leito', p.reserva_leito, { tipo: 'pct' })}
+      <label>Nº de camadas admitido</label>${inp('prem|camadas', p.camadas, { tipo: 'num' })}
+      <label>Carga admissível [kg/m por 100 mm]</label>${inp('prem|kg_m_100mm', p.kg_m_100mm, { tipo: 'num' })}
+      <label>Volume combustível máx. [dm³/m]</label>${inp('prem|vol_comb_max', p.vol_comb_max, { tipo: 'num' })}
+      <label>Reserva em eletrodutos [%]</label>${inp('prem|reserva_eletroduto', p.reserva_eletroduto, { tipo: 'pct' })}
+      <label>Peso próprio padrão do leito [kg/m]</label>${inp('prem|carga_propria_padrao', p.carga_propria_padrao, { tipo: 'num' })}
+    </div>
+    <h3>Divisão dos leitos de Controle / Instrumentação (septo)</h3>
+    <table class="t" style="max-width:460px"><thead><tr><th>Largura do leito [mm]</th><th>Controle (C) [mm]</th><th>Instrumentação (I) [mm]</th><th></th></tr></thead><tbody>
+    ${(p.divisao_ci || []).map((l, k) => `<tr><td>${inp(`div|${k}|0`, l[0], { tipo: 'num' })}</td><td>${inp(`div|${k}|1`, l[1], { tipo: 'num' })}</td>
+      <td>${inp(`div|${k}|2`, l[2], { tipo: 'num' })}</td><td><button class="perigo peq" data-acao="div-del" data-i="${k}">✕</button></td></tr>`).join('')}</tbody></table>
+    <div style="display:flex;gap:6px;margin-top:6px"><button class="sec peq" data-acao="div-add">+ largura</button>
+    <button class="peq" data-acao="dividir-ci">Aplicar a todos os leitos C/I</button></div>
+    <p class="muted">Usada ao importar o IFC (trechos novos) e pelos botões "Dividir C/I". Largura fora da tabela: até 200 mm meio a meio; acima, instrumentação ≈ 1/3.
+    "Aplicar a todos" sobrescreve as larguras dos compartimentos C e I de todos os leitos C/I.</p>
+    <div class="card" style="margin-top:12px"><b>Diferenças do modo corrigido</b><ul class="lista-av">
+      <li>Eletrodutos: limite de ocupação da NBR 5410 (53% 1 cabo, 31% 2 cabos, 40% 3 ou mais) em vez da reserva fixa.</li>
+      <li>Carga com reserva usa a carga admissível sobreposta do trecho (a planilha ignorava a sobreposição).</li>
+      <li>Comprimento do cabo soma também os eletrodutos da rota.</li></ul>
+      <span class="muted">Detalhes em docs/ENGENHARIA_REVERSA.md.</span></div>
+  </div><div class="dir"><h2>Dados do documento</h2>
+    <div class="grade" style="grid-template-columns:120px 1fr">
+      <label>Nome do projeto</label>${inp('proj|nome', S.proj.nome)}
+      <label>Título</label>${inp('info|titulo', i.titulo)}<label>Documento</label>${inp('info|documento', i.documento)}
+      <label>Revisão</label>${inp('info|revisao', i.revisao)}<label>Cliente</label>${inp('info|cliente', i.cliente)}
+      <label>Unidade/Área</label>${inp('info|unidade', i.unidade)}<label>Responsável</label>${inp('info|responsavel', i.responsavel)}
+      <label>Objetivo</label><textarea data-bind="info|objetivo" rows="4">${esc(i.objetivo)}</textarea></div>
+    <p class="muted">Usados no cabeçalho da memória de cálculo (PDF) e do relatório Excel.</p></div></div>`;
+};
+
+// ---------------------------------------------------------------- Catálogo
+RENDER.catalogo = () => {
+  const f = norm(S.filtroCat);
+  const usados = new Set(Object.values(S.res.cabos).map(r => norm(r.chave)));
+  const faltando = [...new Set(Object.values(S.res.cabos).filter(r => r.erro && r.chave).map(r => r.chave))];
+  const lin = [];
+  S.proj.catalogo.forEach((it, i) => {
+    if (f && !norm(it.codigo).includes(f)) return;
+    if (lin.length > 400) return;
+    lin.push(`<tr><td>${inp(`cat|${i}|codigo`, it.codigo, { tipo: 'maius' })}</td><td>${inp(`cat|${i}|d_condutor`, it.d_condutor, { tipo: 'num' })}</td>
+      <td>${inp(`cat|${i}|d_externo`, it.d_externo, { tipo: 'num' })}</td><td>${inp(`cat|${i}|peso_kg_km`, it.peso_kg_km, { tipo: 'num' })}</td>
+      <td>${usados.has(norm(it.codigo)) ? '<span class="chip">em uso</span>' : ''}</td><td><button class="perigo peq" data-acao="cat-del" data-i="${i}">✕</button></td></tr>`);
+  });
+  return `<div class="filtros"><input id="filtro-cat" placeholder="Filtrar código (ex.: BT-1x3x95)…" value="${esc(S.filtroCat)}">
+    <span class="muted">${S.proj.catalogo.length} itens${lin.length > 400 ? ' — mostrando os primeiros 400, use o filtro' : ''}</span><span style="flex:1"></span>
+    <button data-acao="cat-add">+ Item</button></div>
+    ${faltando.length ? `<p class="aviso-linha">Formações usadas por cabos e ausentes do catálogo: ${faltando.map(k => `<a class="chip ruim" data-acao="cat-add" data-cod="${esc(k)}" style="cursor:pointer">+ ${esc(k)}</a>`).join('')}</p>` : ''}
+    <p class="muted">Código = APLICAÇÃO-1xNºCONDUTORESxSEÇÃO (seção com vírgula decimal, ex.: CT-1x4x2,5; INST(P)-1x1x1,5). Diâmetros em mm, peso em kg/km.</p>
+    <div data-rola="cat"><table class="t" style="max-width:820px"><thead><tr><th>Código</th><th>Ø condutor [mm]</th><th>Ø externo [mm]</th><th>Peso [kg/km]</th><th></th><th></th></tr></thead>
+    <tbody>${lin.join('')}</tbody></table></div>`;
+};
+
+// ---------------------------------------------------------------- IFC / mapeamento
+RENDER.ifc = () => {
+  const ifc = S.proj.ifc;
+  if (!ifc) return `<div class="vazio"><h2>Nenhum IFC importado</h2><p>O leitor é genérico: reconhece segmentos e conexões de bandeja/eletrocalha/eletroduto
+    (IfcCableCarrierSegment/Fitting, IfcFlowSegment/Fitting, proxies com nomes típicos) e agrupa por TAG.</p><button data-acao="imp-ifc">Importar IFC</button></div>`;
+  const d = ifc.diagnostico || {};
+  const perfil = S.perfilEd ?? JSON.stringify(ifc.perfil, null, 2);
+  const tagAtual = (ifc.perfil?.campos?.tag || [])[0] || '';
+  return `<div class="duas" style="height:auto"><div class="esq"><h2>Leitura do IFC</h2>
+    <div class="grade"><label>Arquivo</label><div>${esc(ifc.nome_original || ifc.arquivo)} (${esc(ifc.schema)})</div>
+      <label>Elementos</label><div>${Object.entries(d.contagem || {}).map(([k, v]) => `<span class="chip">${esc(k)}: ${v}</span>`).join('')}</div>
+      <label>Conexões encontradas</label><div>${d.n_conexoes ?? ifc.n_conexoes}</div>
+      <label>Trechos</label><div>${S.proj.trechos.filter(t => (t.ifc_guids || []).length).length}</div></div>
+    <h3>Campo usado como TAG do trecho</h3>
+    <p>Atual: <b>${esc(tagAtual)}</b></p>
+    ${(d.candidatos_tag || []).length ? `<table class="t"><thead><tr><th>Propriedade candidata</th><th class="num">Cobertura</th><th class="num">Valores distintos</th><th>Exemplos</th><th></th></tr></thead><tbody>
+    ${d.candidatos_tag.map(c => `<tr><td>${esc(c.campo)}</td><td class="num">${pct(c.cobertura)}</td><td class="num">${c.distintos}</td><td class="muted">${esc((c.exemplos || []).slice(0, 3).join(' · '))}</td>
+      <td><button class="sec peq" data-acao="usar-tag" data-campo="${esc(c.campo)}">usar este</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Sem candidatos.</p>'}
+    <h3>Avisos (${(d.avisos || []).length})</h3><ul class="lista-av">${(d.avisos || []).map(a => `<li class="aviso-linha">${esc(a)}</li>`).join('') || '<li class="muted">Nenhum</li>'}</ul>
+  </div><div class="dir"><h2>Perfil de mapeamento</h2>
+    <p class="muted">Diz onde estão TAG, largura, altura, diâmetro etc. Cada campo aceita uma lista de candidatos em ordem:
+    <code>Pset.Propriedade</code>, <code>*.Propriedade</code> (qualquer pset) ou <code>@Name</code>/<code>@TypeName</code>/<code>@ObjectType</code>.
+    <code>agrupamento</code> monta o nome do trecho ({tag}, {largura}); <code>regras_aplicacao</code> define a aplicação e os compartimentos por expressão regular.</p>
+    <textarea class="json" id="perfil-json" spellcheck="false">${esc(perfil)}</textarea>
+    <div style="display:flex;gap:6px;margin-top:6px"><button data-acao="reler-ifc">Reler IFC com este perfil</button>
+    <button class="sec" data-acao="perfil-padrao">Restaurar padrão</button><button class="sec" data-acao="perfil-baixar">Baixar perfil (.json)</button>
+    <button class="sec" data-acao="perfil-carregar">Carregar perfil…</button></div>
+    <p class="muted">Reler mantém as edições feitas nos trechos (aplicação, sobreposições, compartimentos) e as rotas dos cabos.</p>
+    <input type="file" id="arq-perfil" accept=".json" hidden></div></div>`;
+};
+
+// ---------------------------------------------------------------- importações
+async function enviarArquivo(rota, arq, extra = {}) {
+  await flush();
+  const fd = new FormData();
+  if (arq) fd.append('arquivo', arq);
+  Object.entries(extra).forEach(([k, v]) => fd.append(k, v));
+  aviso('Processando ' + (arq?.name || '') + '…', false, 120000);
+  const d = await api('POST', `/api/projetos/${S.pid}/${rota}`, fd, true);
+  $('#aviso').hidden = true;
+  aplicarEstado(d); S.vinculos = null; S.viewerUrl = rota === 'ifc' ? null : S.viewerUrl;
+  await listarProjetos(S.pid);
+  render();
+  return d;
+}
+function listaHtml(t, lst, max = 40) {
+  if (!lst || !lst.length) return '';
+  return `<p><b>${t} (${lst.length}):</b> ${lst.slice(0, max).map(x => `<span class="chip">${esc(typeof x === 'string' ? x : JSON.stringify(x))}</span>`).join('')}${lst.length > max ? ' …' : ''}</p>`;
+}
+async function importarIfc(arq) {
+  const d = await enviarArquivo('ifc', arq);
+  const r = d.relatorio_ifc, dg = d.projeto.ifc.diagnostico;
+  modal(`<h2>IFC importado</h2><p>${esc(arq?.name || 'Releitura')} — ${Object.entries(dg.contagem || {}).map(([k, v]) => `${esc(k)}: ${v}`).join(', ')}; ${dg.n_conexoes} conexões.</p>
+    ${listaHtml('Trechos novos', r.novos)}${listaHtml('Trechos atualizados', r.atualizados)}${listaHtml('Trechos que sumiram do IFC', r.ausentes)}
+    ${(dg.avisos || []).length ? `<h3>Avisos</h3><ul class="lista-av">${dg.avisos.slice(0, 15).map(a => `<li class="aviso-linha">${esc(a)}</li>`).join('')}</ul>` : ''}
+    <p class="muted">Confira na aba IFC / Mapeamento se a TAG e as larguras foram lidas do campo certo.</p>
+    <button data-acao="fechar-modal">OK</button> <button class="sec" data-acao="ir-aba" data-aba="modelo">Ver no 3D</button>`);
+}
+async function importarPlanilha(arq) {
+  const d = await enviarArquivo('planilha', arq);
+  const r = d.relatorio_planilha || {};
+  const outros = Object.entries(r).filter(([k, v]) => !Array.isArray(v) && typeof v !== 'object');
+  modal(`<h2>Planilha importada</h2><p>${esc(arq.name)}</p>
+    ${outros.map(([k, v]) => `<div><b>${esc(k)}:</b> ${esc(v)}</div>`).join('')}
+    ${Object.entries(r).filter(([, v]) => Array.isArray(v)).map(([k, v]) => listaHtml(k.replace(/_/g, ' '), v)).join('')}
+    <p class="muted">Se o IFC já foi importado, use a aba Vínculos para casar trechos da planilha com os do modelo.</p>
+    <button data-acao="fechar-modal">OK</button> <button class="sec" data-acao="ir-aba" data-aba="vinculos">Ir para Vínculos</button>`);
+}
+async function importarLista(arq) {
+  const d = await enviarArquivo('lista_cabos', arq);
+  const r = d.relatorio_lista;
+  modal(`<h2>Lista de cabos importada</h2><p>${esc(arq.name)}: ${r.novos} novos, ${r.atualizados} atualizados, ${r.ignorados} linhas ignoradas.</p>
+    <p class="muted">Colunas reconhecidas: ${(r.colunas || []).map(esc).join(', ')}</p><button data-acao="fechar-modal">OK</button>`);
+}
+
+// ---------------------------------------------------------------- ações (cliques)
+const ACOES = {
+  'novo': novoProjeto,
+  'fechar-modal': fecharModal,
+  'ir-aba': el => { fecharModal(); S.aba = el.dataset.aba; render(); },
+  'imp-ifc': () => $('#arq-ifc').click(),
+  'imp-planilha': () => $('#arq-planilha').click(),
+  'imp-lista': () => $('#arq-lista').click(),
+  'novo-trecho': () => {
+    const id = (prompt('Nome (TAG) do trecho, ex.: LT F-101(600):') || '').trim(); if (!id) return;
+    if (S.proj.trechos.some(t => norm(t.id) === norm(id))) return aviso('Já existe um trecho com esse nome.', true);
+    const m = id.match(/\((\d+)\)\s*$/);
+    S.proj.trechos.push({ id, tipo: 'leito', aplicacao: '', largura: m ? +m[1] : null, altura: null, diametro_mm: null, diametro_pol: '',
+      carga_propria: null, comprimento: null, compartimentos: [], ov_reserva: null, ov_camadas: null, ov_kg_m_100mm: null, ov_vol_comb: null,
+      apelidos: [], origem: 'manual', obs: '', ifc_guids: [] });
+    S.selTrecho = id; salvar(); render();
+  },
+  'excluir-trecho': el => {
+    const id = el.dataset.id;
+    const n = S.res.trechos[id]?.n_cabos || 0;
+    if (!confirm(`Excluir o trecho ${id}?${n ? ` ${n} cabo(s) passam por ele; a rota manterá o nome como pendência.` : ''}`)) return;
+    S.proj.trechos = S.proj.trechos.filter(t => t.id !== id); S.selTrecho = null; salvar(); render();
+  },
+  'renomear': async el => {
+    const novo = $('#novo-nome-trecho').value.trim(); if (!novo || novo === el.dataset.id) return;
+    await flush();
+    aplicarEstado(await api('POST', `/api/projetos/${S.pid}/renomear`, { antigo: el.dataset.id, novo }));
+    S.selTrecho = novo; aviso('Trecho renomeado; rotas atualizadas e nome antigo guardado como apelido.'); render();
+  },
+  'add-comp': el => {
+    const t = S.proj.trechos.find(x => x.id === el.dataset.id); t.compartimentos = t.compartimentos || [];
+    const suf = t.compartimentos.length ? 'B' + (t.compartimentos.length + 1) : 'A';
+    t.compartimentos.push({ sufixo: suf, largura: t.compartimentos.length ? 0 : (t.largura || 0) / 2, aplicacao: t.aplicacao || '', apelidos: [] });
+    salvar(); render();
+  },
+  'del-comp': el => { const t = S.proj.trechos.find(x => x.id === el.dataset.id); t.compartimentos.splice(+el.dataset.i, 1); salvar(); render(); },
+  'ver3d-trecho': el => destacar(el.dataset.id),
+  'add-cabo-unid': el => {
+    const uid = el.dataset.id, campo = $(`[data-add-cabo="${CSS.escape(uid)}"]`);
+    const tag = campo.value.trim(); if (!tag) return;
+    let c = S.proj.cabos.find(x => norm(x.tag) === norm(tag));
+    if (!c) { if (!confirm(`Cabo ${tag} não existe. Criar?`)) return; c = novoCabo(tag); }
+    c.rota = c.rota || [];
+    if (!c.rota.some(x => norm(x) === norm(uid))) c.rota.push(uid);
+    campo.value = ''; salvar();
+  },
+  'tirar-cabo': el => {
+    const c = S.proj.cabos.find(x => x.tag === el.dataset.tag), uid = el.dataset.id, idx = indiceNomes();
+    const t = trechoDaUnidade(uid);
+    c.rota = (c.rota || []).filter(x => { const a = idx.get(norm(x)); return !a || (a.id !== uid && !(a.tipo === 'trecho' && a.id === t)); });
+    salvar();
+  },
+  'novo-cabo': () => { const tag = (prompt('TAG do cabo:') || '').trim(); if (!tag) return; if (S.proj.cabos.some(c => norm(c.tag) === norm(tag))) return aviso('Já existe.', true); novoCabo(tag); S.filtroC = ''; salvar(); render(); },
+  'del-cabo': el => { const c = S.proj.cabos[+el.dataset.i]; if (!confirm('Excluir o cabo ' + c.tag + '?')) return; S.proj.cabos.splice(+el.dataset.i, 1); salvar(); render(); },
+  'rota': el => abrirRota(el.dataset.tag),
+  'rota-sobe': el => { const i = +el.dataset.i, r = S.rotaEd.rota; if (i > 0) [r[i - 1], r[i]] = [r[i], r[i - 1]]; desenharRota(); },
+  'rota-desce': el => { const i = +el.dataset.i, r = S.rotaEd.rota; if (i < r.length - 1) [r[i + 1], r[i]] = [r[i], r[i + 1]]; desenharRota(); },
+  'rota-tira': el => { S.rotaEd.rota.splice(+el.dataset.i, 1); desenharRota(); },
+  'rota-add': () => {
+    const v = $('#rota-add').value; const novos = v.split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+    novos.forEach(n => { if (!S.rotaEd.rota.some(x => norm(x) === norm(n))) S.rotaEd.rota.push(n); });
+    desenharRota(); $('#rota-add')?.focus();
+  },
+  'rota-limpa-pend': () => { S.proj.cabos.find(x => x.tag === S.rotaEd.tag).rota_pendente = []; salvar(); desenharRota(); },
+  'rota-ordenar': async () => {
+    await flush();
+    const r = await api('POST', `/api/projetos/${S.pid}/ordenar_rota`, { rota: S.rotaEd.rota, ponte_max: numOu($('#ra-ponte')?.value, 0) });
+    S.rotaEd.rota = r.rota;
+    desenharRota(r.continua ? 'Rota contínua no modelo.' : `Rota com ${r.partes} partes desconectadas no modelo.${(r.fora_do_modelo || []).length ? ' Fora do modelo: ' + r.fora_do_modelo.join(', ') : ''}`);
+  },
+  'rota-auto': async () => {
+    await flush();
+    const c = S.proj.cabos.find(x => x.tag === S.rotaEd.tag), ed = S.rotaEd;
+    ed.de = $('#ra-de').value.trim(); ed.ate = $('#ra-ate').value.trim(); ed.seg = $('#ra-seg').checked;
+    ed.ponte = S.ultimaPonte = numOu($('#ra-ponte').value, 0);
+    const r = await api('POST', `/api/projetos/${S.pid}/rota_auto`, { origem: ed.de, destino: ed.ate, aplicacao: c.aplicacao || '', segregar: ed.seg, ponte_max: ed.ponte });
+    if (!r.ok) return desenharRota('Rota automática: ' + esc(r.erro) + (ed.ponte ? '' : ' Tente permitir pular lacunas do modelo.'));
+    ed.rota = r.rota_compartimentos || r.rota;
+    const lac = (r.lacunas || []).map(l => `${esc(l.entre[0])} ↔ ${esc(l.entre[1])} (${fmt(l.distancia, 2)} m)`);
+    desenharRota(`Rota automática: ${r.rota.length} trechos, ${fmt(r.comprimento, 1)} m.${lac.length ? ' Atravessa lacuna(s) do modelo: ' + lac.join('; ') + ' — corrija o modelo ou confirme.' : ''} Revise e clique em Aplicar.`);
+  },
+  'rota-3d': () => { const g = guidsDeNomes(S.rotaEd.rota.map(x => { const a = indiceNomes().get(norm(x)); return a ? a.id : x; })); fecharModal(); if (!g.length) return aviso('Rota sem elementos no IFC.', true); S.destaque = new Set(g); S.destaqueNome = 'Rota de ' + S.rotaEd.tag; S.aba = 'modelo'; render(); setTimeout(() => S.viewer && S.viewer.enquadrar(g), 50); },
+  'rota-salvar': () => { const c = S.proj.cabos.find(x => x.tag === S.rotaEd.tag); c.rota = S.rotaEd.rota; fecharModal(); salvar(); },
+  'destacar': () => destacar($('#busca3d').value),
+  'limpar-destaque': () => { S.destaque = null; RENDER.modelo(); },
+  'enquadrar-destaque': () => S.viewer && S.viewer.enquadrar([...S.destaque]),
+  'enquadrar': () => S.viewer && S.viewer.enquadrar(),
+  'vincular': async el => {
+    const destino = $('#vinc-' + el.dataset.k).value;
+    await flush();
+    const d = await api('POST', `/api/projetos/${S.pid}/vincular`, { origem: el.dataset.id, destino });
+    aplicarEstado(d); S.vinculos = null; await listarProjetos(S.pid);
+    aviso(`${el.dataset.id} → ${destino}: ${d.relatorio_vinculo.rotas_alteradas} rota(s) atualizada(s).`); render();
+  },
+  'cat-add': el => {
+    const cod = el.dataset.cod || (prompt('Código (ex.: BT-1x3x95):') || '').trim().toUpperCase(); if (!cod) return;
+    S.proj.catalogo.unshift({ codigo: cod, d_condutor: null, d_externo: null, peso_kg_km: null });
+    S.filtroCat = cod; S.aba = 'catalogo'; salvar(); render();
+  },
+  'div-add': () => { S.proj.premissas.divisao_ci = S.proj.premissas.divisao_ci || []; S.proj.premissas.divisao_ci.push([null, null, null]); salvar(); render(); },
+  'div-del': el => { S.proj.premissas.divisao_ci.splice(+el.dataset.i, 1); salvar(); render(); },
+  'dividir-ci': async el => {
+    const id = el.dataset.id;
+    if (id) {
+      const t = S.proj.trechos.find(x => x.id === id);
+      if (!(t.compartimentos || []).length) t.compartimentos = [{ sufixo: 'C', largura: null, aplicacao: 'CT', apelidos: [] }, { sufixo: 'I', largura: null, aplicacao: 'INST', apelidos: [] }];
+      salvar();
+    } else if (!confirm('Sobrescrever as larguras C e I de todos os leitos C/I pela tabela?')) return;
+    await flush();
+    const d = await api('POST', `/api/projetos/${S.pid}/dividir_ci`, id ? { trechos: [id] } : {});
+    aplicarEstado(d);
+    const n = d.relatorio_divisao.alterados.length;
+    aviso(id ? (n ? 'Compartimentos ajustados pela tabela.' : 'Já estava conforme a tabela (ou o trecho não tem compartimentos C e I).') : `${n} leito(s) C/I ajustado(s).`);
+    render();
+  },
+  'cat-del': el => { S.proj.catalogo.splice(+el.dataset.i, 1); salvar(); render(); },
+  'usar-tag': el => {
+    const pf = JSON.parse(S.perfilEd ?? JSON.stringify(S.proj.ifc.perfil));
+    pf.campos.tag = [el.dataset.campo, ...pf.campos.tag.filter(x => x !== el.dataset.campo)];
+    S.perfilEd = JSON.stringify(pf, null, 2); render(); aviso('Campo colocado em 1º lugar no perfil. Clique em "Reler IFC com este perfil".');
+  },
+  'reler-ifc': async () => {
+    let pf; try { pf = JSON.parse($('#perfil-json').value); } catch (e) { return aviso('JSON do perfil inválido: ' + e.message, true); }
+    S.perfilEd = null;
+    await flush();
+    const d = await enviarArquivo('ifc', null, { perfil: JSON.stringify(pf) });
+    const r = d.relatorio_ifc; aviso(`IFC relido: ${r.novos.length} trechos novos, ${r.atualizados.length} atualizados, ${r.ausentes.length} ausentes.`, false, 7000);
+  },
+  'perfil-padrao': async () => { S.perfilEd = JSON.stringify(await api('GET', '/api/perfil_padrao'), null, 2); render(); },
+  'perfil-baixar': () => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([$('#perfil-json').value], { type: 'application/json' }));
+    a.download = 'perfil_ifc.json'; a.click();
+  },
+  'perfil-carregar': () => $('#arq-perfil').click(),
+};
+function novoCabo(tag) {
+  const c = { tag, aplicacao: '', secao: null, n_cabos: 1, n_condutores: null, montagem: 'L', rota: [], rota_pendente: [], origem: '', destino: '', fonte: 'manual', obs: '' };
+  S.proj.cabos.push(c); return c;
+}
+
+document.addEventListener('click', async e => {
+  const ir = e.target.closest('[data-ir-trecho]');
+  if (ir) { S.aba = 'trechos'; S.selTrecho = ir.dataset.irTrecho; S.filtroT = ''; S.filtroStT = ''; fecharModal(); render(); return; }
+  const aba = e.target.closest('#abas a');
+  if (aba) { S.aba = aba.dataset.aba; render(); return; }
+  const tr = e.target.closest('tr[data-trecho]');
+  if (tr && !e.target.closest('input,select,button')) { S.selTrecho = tr.dataset.trecho; render(); return; }
+  const exp = e.target.closest('[data-exp]');
+  if (exp) { $('.menu').classList.remove('aberto'); await flush(); window.location = `/api/projetos/${S.pid}/exportar/${exp.dataset.exp}`; return; }
+  if (e.target.id === 'bt-exportar') { $('.menu').classList.toggle('aberto'); return; }
+  if (!e.target.closest('.menu')) $('.menu')?.classList.remove('aberto');
+  const a = e.target.closest('[data-acao]');
+  if (a && ACOES[a.dataset.acao]) {
+    if (!S.proj && a.dataset.acao !== 'novo' && a.dataset.acao !== 'fechar-modal') return aviso('Crie ou abra um projeto primeiro.', true);
+    try { await ACOES[a.dataset.acao](a); } catch (err) { $('#aviso').hidden = true; aviso(err.message, true, 8000); console.error(err); }
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#modal').hidden) fecharModal();
+  if (e.key === 'Enter' && e.target.id === 'rota-add') ACOES['rota-add']();
+  if (e.key === 'Enter' && e.target.id === 'busca3d') destacar(e.target.value);
+  if (e.key === 'Enter' && e.target.dataset.addCabo) ACOES['add-cabo-unid']({ dataset: { id: e.target.dataset.addCabo } });
+  if (e.key === 'Enter' && e.target.matches('table.t input[data-bind]')) e.target.blur();
+});
+document.addEventListener('input', e => {
+  const id = e.target.id;
+  const filtros = { 'filtro-trechos': 'filtroT', 'filtro-cabos': 'filtroC', 'filtro-cat': 'filtroCat' };
+  if (filtros[id]) { S[filtros[id]] = e.target.value; clearTimeout(S.tFiltro); S.tFiltro = setTimeout(render, 200); }
+  if (id === 'perfil-json') S.perfilEd = e.target.value;
+});
+document.addEventListener('change', e => {
+  const id = e.target.id;
+  if (id === 'filtro-st-trechos') { S.filtroStT = e.target.value; render(); }
+  if (id === 'filtro-st-cabos') { S.filtroStC = e.target.value; render(); }
+  if (id === 'modo3d') { S.modo3d = e.target.value; RENDER.modelo(); }
+  if (id === 'ctx3d') { S.contexto3d = e.target.checked; RENDER.modelo(); }
+  if (id === 'sel-projeto') abrirProjeto(e.target.value).catch(err => aviso(err.message, true));
+  const arqs = { 'arq-ifc': importarIfc, 'arq-planilha': importarPlanilha, 'arq-lista': importarLista };
+  if (arqs[id] && e.target.files[0]) {
+    if (!S.proj) { aviso('Crie ou abra um projeto primeiro.', true); e.target.value = ''; return; }
+    const f = e.target.files[0]; e.target.value = '';
+    arqs[id](f).catch(err => { $('#aviso').hidden = true; aviso(err.message, true, 10000); });
+  }
+  if (id === 'arq-perfil' && e.target.files[0]) {
+    e.target.files[0].text().then(t => { S.perfilEd = t; e.target.value = ''; render(); });
+  }
+});
+$('#bt-novo').onclick = () => novoProjeto().catch(err => aviso(err.message, true));
+$('#bt-ifc').onclick = () => ACOES['imp-ifc']();
+$('#bt-planilha').onclick = () => ACOES['imp-planilha']();
+$('#bt-lista').onclick = () => ACOES['imp-lista']();
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') fecharModal(); });
+window.addEventListener('beforeunload', e => { if (tSalvar || salvando) { enviar(); e.preventDefault(); } });
+
+// listas de autocompletar globais
+function datalists() {
+  let el = $('#dls'); if (!el) { el = document.createElement('div'); el.id = 'dls'; el.hidden = true; document.body.appendChild(el); }
+  if (!S.proj) { el.innerHTML = ''; return; }
+  el.innerHTML = `<datalist id="dl-aplic-cabo">${APLIC_CABO.map(a => `<option value="${esc(a)}">`).join('')}</datalist>
+    <datalist id="dl-aplic-trecho">${APLIC_TRECHO.map(a => `<option value="${esc(a)}">`).join('')}</datalist>
+    <datalist id="dl-cabos">${S.proj.cabos.map(c => `<option value="${esc(c.tag)}">`).join('')}</datalist>
+    <datalist id="dl-destinos">${todosDestinos().map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+}
+
+// ---------------------------------------------------------------- início
+(async () => {
+  try {
+    const lst = await listarProjetos();
+    const pid = $('#sel-projeto').value || lst[0]?.id;
+    if (pid) await abrirProjeto(pid); else render();
+  } catch (e) { aviso('Servidor indisponível: ' + e.message, true, 20000); }
+})();
