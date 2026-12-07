@@ -56,7 +56,7 @@ def linhas_cabos(proj, res):
         r = res["cabos"].get(c["tag"], {})
         out.append({"Tag": c["tag"], "Aplicação": c.get("aplicacao"), "Seção [mm²]": c.get("secao"),
                     "Nº cabos": c.get("n_cabos"), "Nº cond./pares": c.get("n_condutores"), "Montagem": c.get("montagem"),
-                    "Ø condutor [mm]": r.get("d_condutor"), "Ø externo [mm]": r.get("d_externo"),
+                    "Marca / referência": r.get("referencia"), "Ø condutor [mm]": r.get("d_condutor"), "Ø externo [mm]": r.get("d_externo"),
                     "Largura ocupada [mm]": _r(r.get("largura_mm")), "kg/km": r.get("peso_kg_km"),
                     "kg/m circuito": _r(r.get("kg_m"), 3), "Vol. comb. [dm³/m]": _r(r.get("vol_comb"), 4),
                     "Rota": " > ".join(r.get("rota", [])), "Comprimento circuito [m]": r.get("comprimento_circuito"),

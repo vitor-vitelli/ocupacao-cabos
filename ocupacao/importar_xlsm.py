@@ -149,7 +149,10 @@ def importar_para_projeto(projeto: dict, caminho: str) -> dict:
         rel["premissas"] = f"mantidas as do projeto; diferenças: {dif}" if dif else "iguais às do projeto"
 
     # catálogo: códigos usados pelos cabos desta planilha assumem os valores dela
-    cat_proj = {str(i["codigo"]).upper(): i for i in projeto["catalogo"]}
+    cat_proj = {}
+    for i in projeto["catalogo"]:   # só itens das planilhas (sem marca); itens de fabricante não são alterados
+        if not i.get("marca"):
+            cat_proj.setdefault(str(i["codigo"]).upper(), i)
     cat_leg = {}
     for r in leg.catalogo_bruto:
         if r[0] and r[7] is not None:

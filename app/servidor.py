@@ -22,7 +22,7 @@ sys.path.insert(0, RAIZ)
 
 from flask import Flask, jsonify, request, send_file  # noqa: E402
 
-from ocupacao import ifc_escrita, importar_lista, modelo, relatorio, roteamento  # noqa: E402
+from ocupacao import catalogo_pdf, ifc_escrita, importar_lista, modelo, relatorio, roteamento  # noqa: E402
 from ocupacao.ifc_leitura import PERFIL_PADRAO, ler_ifc, mesclar_perfil  # noqa: E402
 from ocupacao.importar_xlsm import importar_para_projeto  # noqa: E402
 
@@ -197,6 +197,41 @@ def importar_cabos(pid):
         rel = importar_lista.importar(proj, arq.filename, arq.read())
         gravar(pid, proj)
     return estado(pid, proj, relatorio_lista=rel)
+
+
+@app.post("/api/projetos/<pid>/catalogo_pdf")
+def importar_catalogo_pdf(pid):
+    """Folhas de dados de fabricante (PDF) -> itens do catálogo do projeto (com marca e referência)."""
+    arqs = request.files.getlist("arquivo")
+    if not arqs:
+        raise ValueError("Envie ao menos um PDF.")
+    aplic = (request.form.get("aplicacao") or "").strip().upper() or None
+    marca = (request.form.get("marca") or "").strip() or None
+    tmpd = tempfile.mkdtemp(prefix="ocup_cat_")
+    rel = []
+    with TRAVA:
+        proj = ler(pid)
+        for a in arqs:
+            caminho = os.path.join(tmpd, os.path.basename(a.filename) or "catalogo.pdf")
+            a.save(caminho)
+            r = catalogo_pdf.ler_pdf(caminho, marca=marca, aplicacao=aplic)
+            m = catalogo_pdf.mesclar(proj["catalogo"], r["itens"])
+            rel.append({"arquivo": a.filename, "marca": r["marca"], "referencia": r["referencia"], "tensao": r["tensao"],
+                        "aplicacao": r["aplicacao"], "itens": len(r["itens"]), **m, "avisos": r["avisos"]})
+        proj["historico"].append({"quando": modelo.agora(), "acao": "importar_catalogo_pdf",
+                                  "detalhe": [{k: x[k] for k in ("arquivo", "itens", "novos")} for x in rel]})
+        gravar(pid, proj)
+    return estado(pid, proj, relatorio_catalogo=rel)
+
+
+@app.post("/api/projetos/<pid>/catalogo_padrao")
+def trazer_catalogo_padrao(pid):
+    """Acrescenta ao projeto os itens de fabricante do catálogo padrão que ele ainda não tem."""
+    with TRAVA:
+        proj = ler(pid)
+        rel = catalogo_pdf.mesclar(proj["catalogo"], [i for i in modelo.catalogo_padrao() if i.get("marca")])
+        gravar(pid, proj)
+    return estado(pid, proj, relatorio_catalogo=rel)
 
 
 @app.get("/api/modelo_lista_cabos.xlsx")

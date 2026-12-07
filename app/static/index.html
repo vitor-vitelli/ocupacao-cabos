@@ -16,12 +16,16 @@
 <header>
   <div class="marca">Ocupação de Cabos</div>
   <select id="sel-projeto" title="Projeto"></select>
-  <button id="bt-novo">+ Novo projeto</button>
+  <button id="bt-novo" class="sec">+ Novo projeto</button>
   <span class="sep"></span>
-  <button id="bt-ifc" class="sec">Importar IFC</button>
-  <button id="bt-planilha" class="sec">Importar planilha antiga (.xlsm)</button>
-  <button id="bt-lista" class="sec">Importar lista de cabos</button>
-  <span class="sep"></span>
+  <div class="menu">
+    <button id="bt-importar" class="sec">Importar ▾</button>
+    <div class="menu-itens">
+      <button id="bt-ifc">Modelo IFC das bandejas</button>
+      <button id="bt-planilha">Planilha antiga (.xlsm)</button>
+      <button id="bt-lista">Lista de cabos (.xlsx, .csv)</button>
+    </div>
+  </div>
   <div class="menu">
     <button id="bt-exportar">Exportar ▾</button>
     <div class="menu-itens" id="menu-exportar">
@@ -32,6 +36,7 @@
     </div>
   </div>
   <span id="status-salvar"></span>
+  <div class="carimbo" id="carimbo" aria-label="Projeto aberto"></div>
   <input type="file" id="arq-ifc" accept=".ifc" hidden>
   <input type="file" id="arq-planilha" accept=".xlsm,.xlsx" hidden>
   <input type="file" id="arq-lista" accept=".csv,.xlsx,.txt" hidden>

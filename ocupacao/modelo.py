@@ -236,7 +236,8 @@ def _limpo(d: dict) -> dict:
 def calcular(proj: dict) -> dict:
     p = premissas_motor(proj)
     cat = Catalogo([ItemCatalogo(str(i["codigo"]), num(i.get("d_condutor")), num(i.get("d_externo")),
-                                 num(i.get("peso_kg_km"))) for i in proj["catalogo"] if i.get("codigo")])
+                                 num(i.get("peso_kg_km")), str(i.get("marca") or ""), str(i.get("referencia") or ""),
+                                 bool(i.get("padrao"))) for i in proj["catalogo"] if i.get("codigo")])
     unid = unidades(proj)
     idx = indice_nomes(proj)
     tpid = {t["id"]: t for t in proj["trechos"]}
@@ -247,7 +248,7 @@ def calcular(proj: dict) -> dict:
         cm = Cabo(tag=str(c.get("tag", "")), aplicacao=str(c.get("aplicacao") or ""),
                   secao=num(c.get("secao"), c.get("secao")), n_cabos=num(c.get("n_cabos"), 1),
                   n_condutores=num(c.get("n_condutores"), c.get("n_condutores")),
-                  montagem=str(c.get("montagem") or "L").upper())
+                  montagem=str(c.get("montagem") or "L").upper(), referencia=str(c.get("referencia") or ""))
         if cm.aplicacao and cm.secao not in (None, "") and cm.n_condutores not in (None, ""):
             cm.resolver(cat)
         else:
@@ -263,6 +264,9 @@ def calcular(proj: dict) -> dict:
             "d_condutor": cm.d_condutor, "d_externo": cm.d_externo, "peso_kg_km": cm.peso_kg_km,
             "largura_mm": cm.largura_mm, "kg_m": cm.kg_m, "vol_comb": cm.vol_comb, "area_mm2": cm.area_mm2,
             "erro": cm.erro, "rota": rota, "pendentes": pend, "segregacao": incompat,
+            "marca": cm.item.marca if cm.item else "", "referencia": cm.item.rotulo if cm.item else "",
+            "opcoes": [o.rotulo for o in cat.opcoes(chave_catalogo(cm.aplicacao, cm.n_condutores, cm.secao))]
+            if cm.aplicacao else [],
         }
 
     res_unid = {}

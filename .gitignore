@@ -17,3 +17,6 @@ __pycache__/
 ~$*
 Thumbs.db
 desktop.ini
+
+# Catálogos de fabricantes (PDF) — material do fabricante
+Catalogos/*.pdf

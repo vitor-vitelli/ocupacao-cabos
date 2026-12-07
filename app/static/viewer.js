@@ -13,7 +13,7 @@ export class Visualizador {
     this.renderer.setPixelRatio(window.devicePixelRatio);
     el.appendChild(this.renderer.domElement);
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xf3f5f8);
+    this.scene.background = new THREE.Color(0xe4e8e5);
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.05, 20000);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;

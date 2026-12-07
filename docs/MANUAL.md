@@ -19,7 +19,7 @@ O visualizador 3D baixa a biblioteca three.js da internet na primeira vez. Sem i
 
 **A. Modelo primeiro (recomendado quando já existe IFC)**
 
-1. Importe o IFC. Cada TAG de segmento vira um trecho, com largura, comprimento real e conexões.
+1. Importe o IFC (menu **Importar** no topo). Cada TAG de segmento vira um trecho, com largura, comprimento real e conexões.
 2. Cadastre os cabos. Você pode importar a lista de cabos (modelo `.xlsx` disponível no app), importar uma planilha antiga `.xlsm` ou digitar na aba **Cabos**.
 3. Monte as rotas na janela de rota de cada cabo, de um destes jeitos:
    - colar a lista de trechos;
@@ -39,13 +39,13 @@ O visualizador 3D baixa a biblioteca three.js da internet na primeira vez. Sem i
 
 | Aba | Para que serve |
 |---|---|
-| Painel | Números gerais, unidades reprovadas, avisos da leitura do IFC, histórico |
-| Trechos | Lista com ocupação e status. O detalhe mostra os dados editáveis, as sobreposições de premissa, os compartimentos, as verificações (ocupação, reserva, carga, volume combustível), o corte ilustrativo e os cabos do trecho (adicionar/remover) |
+| Painel | Faixa de unidades (OK / reprovadas / sem cabos), lista de problemas dos cabos, unidades reprovadas, avisos da leitura do IFC, histórico |
+| Trechos | Lista com ocupação e status. A ocupação aparece como o perfil em U da bandeja: o preenchimento é a ocupação calculada e o tracejado é o limite com reserva (100 % − reserva). A cor da régua mostra só a verificação de ocupação; a etiqueta de status ao lado mostra o resultado geral (carga, volume etc.). O detalhe mostra os dados editáveis, as sobreposições de premissa, os compartimentos, as verificações (ocupação, reserva, carga, volume combustível), o corte ilustrativo em escala (cabos arrumados em camadas na largura do leito, maiores embaixo, cada um no ponto mais baixo onde cabe; camadas além das admitidas ficam com contorno vermelho; cores por família) e os cabos do trecho (adicionar/remover) |
 | Cabos | Tabela editável (TAG, aplicação, nº cabos, nº condutores, seção, montagem L/T, origem, destino). Clique na rota para editá-la |
 | Modelo 3D | Cores por status, ocupação ou aplicação. Clique num elemento para ver o trecho. Destaque um trecho ou a rota de um cabo |
 | Vínculos e pendências | Ligar trechos sem IFC ao modelo; cabos com trecho inexistente na rota; formações fora do catálogo; conflitos de segregação |
 | Premissas | Reserva, camadas, carga admissível, volume combustível, modo de cálculo e dados do documento |
-| Catálogo | Diâmetros e pesos por formação (`APLICAÇÃO-1xNxSEÇÃO`). Já vem com 478 itens das planilhas |
+| Catálogo | Diâmetros, pesos, marca, referência, tensão, materiais e resistência por formação (`APLICAÇÃO-1xNxSEÇÃO`). Ver *Catálogo de cabos* abaixo |
 | IFC / Mapeamento | Diagnóstico da leitura e perfil de mapeamento (ver abaixo) |
 
 As edições são gravadas automaticamente cerca de meio segundo depois de cada mudança.
@@ -82,6 +82,39 @@ Você pode baixar o perfil e reutilizá-lo em outros projetos do mesmo escritór
 
 **Reimportação.** Reimportar ou reler o IFC preserva o que foi editado nos trechos: aplicação, sobreposições, compartimentos e apelidos. Também preserva as rotas.
 Trechos que sumiram do modelo ficam marcados como **ausentes**.
+
+## Catálogo de cabos
+
+O catálogo padrão tem 719 itens:
+- **478 das planilhas P24082** (sem marca, aparecem como "Planilha (legado)");
+- **241 da Prysmian**, lidos das folhas de dados em PDF.
+
+| Referência Prysmian | Tensão | Aplicação no app | Cabos |
+|---|---|---|---|
+| G7 Super Easy | 0,6/1 kV | BT | 24 |
+| Afumex Green | 0,6/1 kV | BT | 50 |
+| Superastic Flex | 450/750 V | BT | 17 |
+| Cordplast | 300/500 V | BT | 24 |
+| Sintenax CTL Flex | 500 V | CT | 64 |
+| Sintenax CTL BFC Flex (blindado) | 500 V | CTBL | 62 |
+
+Cada item traz: código, marca, referência, tensão, isolação, cobertura, Ø do condutor, espessura da isolação,
+Ø externo, peso, resistência a 20 °C e fonte (arquivo e página).
+
+**Mesmo código, várias marcas.** Uma formação pode existir em várias referências (ex.: `BT-1x3x2,5` na planilha, no G7 e no Afumex). O cabo usa:
+1. a referência escolhida na coluna **Referência** da aba Cabos;
+2. sem escolha, o item marcado como **Padrão** na aba Catálogo (um por código);
+3. sem padrão, o item da planilha (legado). Assim os resultados antigos não mudam sozinhos.
+
+**Novos catálogos.** Na aba Catálogo, use *Importar catálogo de fabricante (PDF)*. Funciona com as folhas de dados que têm a tabela
+"Dados construtivos" (padrão Prysmian). A aplicação (BT, CT, CTBL…) é sugerida pelo nome do produto; confira.
+Projetos criados antes recebem os itens novos com *Trazer itens do catálogo padrão*.
+
+Para atualizar o catálogo padrão a partir de uma pasta de PDFs, e gerar a planilha de conferência contra os valores das planilhas:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" ferramentas\importar_catalogos_pdf.py Catalogos
+```
 
 ## Leitos de Controle / Instrumentação (C/I)
 

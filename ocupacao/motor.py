@@ -9,6 +9,7 @@ fielmente e marcado com  # [OBS-n]  (ver docs/ENGENHARIA_REVERSA.md).
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -48,6 +49,13 @@ class ItemCatalogo:
     d_condutor: float      # coluna 5 (H) Diâmetro nominal condutor [mm]
     d_externo: float       # coluna 8 (K) Diâmetro nominal externo [mm]
     peso_kg_km: float      # coluna 9 (L) Peso [kg/km]
+    marca: str = ""        # fabricante (vazio = tabela das planilhas)
+    referencia: str = ""   # linha do produto, ex.: "SINTENAX CTL FLEX"
+    padrao: bool = False   # entre itens do mesmo código, o usado quando o cabo não escolhe referência
+
+    @property
+    def rotulo(self) -> str:
+        return " ".join(x for x in (self.marca, self.referencia) if x) or "Planilha (legado)"
 
 
 def _num_br(v) -> str:
@@ -64,18 +72,38 @@ def chave_catalogo(aplicacao: str, n_condutores, secao) -> str:
     return f"{aplicacao}-1x{_num_br(n_condutores)}x{_num_br(secao)}".upper()
 
 
-class Catalogo:
-    def __init__(self, itens: list[ItemCatalogo]):
-        self._idx: dict[str, ItemCatalogo] = {}
-        for it in itens:
-            k = it.codigo.upper()
-            self._idx.setdefault(k, it)  # VLOOKUP retorna a 1ª ocorrência
+def _norm_ref(s) -> str:
+    return re.sub(r"\s+", " ", str(s or "")).strip().upper()
 
-    def buscar(self, aplicacao, n_condutores, secao) -> Optional[ItemCatalogo]:
-        return self._idx.get(chave_catalogo(aplicacao, n_condutores, secao))
+
+class Catalogo:
+    """Vários itens podem ter o mesmo código (marcas/referências diferentes).
+    Escolha: referência pedida pelo cabo > item marcado como padrão > 1º item das planilhas (sem marca,
+    como o VLOOKUP) > 1º item."""
+
+    def __init__(self, itens: list[ItemCatalogo]):
+        self._idx: dict[str, list[ItemCatalogo]] = {}
+        for it in itens:
+            self._idx.setdefault(it.codigo.upper(), []).append(it)
+
+    def opcoes(self, chave: str) -> list[ItemCatalogo]:
+        return self._idx.get(chave.upper(), [])
+
+    def buscar(self, aplicacao, n_condutores, secao, referencia: str = "") -> Optional[ItemCatalogo]:
+        its = self.opcoes(chave_catalogo(aplicacao, n_condutores, secao))
+        if not its:
+            return None
+        if referencia:
+            r = _norm_ref(referencia)
+            for it in its:
+                if r in (_norm_ref(it.rotulo), _norm_ref(it.referencia)):
+                    return it
+            return None
+        return (next((it for it in its if it.padrao), None)
+                or next((it for it in its if not it.marca), its[0]))   # sem escolha: tabela das planilhas
 
     def __len__(self):
-        return len(self._idx)
+        return sum(len(v) for v in self._idx.values())
 
 
 # --------------------------------------------------------------------------
@@ -90,17 +118,24 @@ class Cabo:
     n_condutores: float      # DB  nº condutores (força/controle) ou pares/ternas (inst.)
     montagem: str            # DE  'T' trifólio | 'L' linear
     rota: str = ""           # DJ  lista de trechos separados por ", " / "; "
+    referencia: str = ""     # marca/referência escolhida no catálogo (vazio = padrão)
     # valores do catálogo (preenchidos por resolver())
     d_condutor: Optional[float] = None   # DC
     d_externo: Optional[float] = None    # DD
     peso_kg_km: Optional[float] = None   # DG
     erro: Optional[str] = None
+    item: Optional[ItemCatalogo] = None   # item do catálogo usado
 
     def resolver(self, cat: Catalogo):
-        it = cat.buscar(self.aplicacao, self.n_condutores, self.secao)
+        chave = chave_catalogo(self.aplicacao, self.n_condutores, self.secao)
+        it = cat.buscar(self.aplicacao, self.n_condutores, self.secao, self.referencia)
         if it is None:
-            self.erro = f"Cabo não encontrado no catálogo: {chave_catalogo(self.aplicacao, self.n_condutores, self.secao)}"
+            if self.referencia and cat.opcoes(chave):
+                self.erro = f"Referência '{self.referencia}' não existe no catálogo para {chave}"
+            else:
+                self.erro = f"Cabo não encontrado no catálogo: {chave}"
             return
+        self.item = it
         self.d_condutor, self.d_externo, self.peso_kg_km = it.d_condutor, it.d_externo, it.peso_kg_km
 
     # DF  largura total utilizada para acondicionamento [mm]

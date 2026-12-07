@@ -79,6 +79,31 @@ def motor_casos_basicos():
 
 
 @teste
+def catalogo_marcas_e_referencias():
+    from ocupacao.motor import Catalogo, ItemCatalogo
+    leg = ItemCatalogo("CT-1x4x1,5", 1.5, 9.0, 120)
+    pry = ItemCatalogo("CT-1x4x1,5", 1.5, 9.9, 145, "Prysmian", "SINTENAX CTL FLEX")
+    cat = Catalogo([pry, leg])
+    assert cat.buscar("CT", 4, 1.5) is leg                                   # sem escolha: planilha
+    assert cat.buscar("CT", 4, 1.5, "prysmian sintenax ctl flex") is pry     # escolhida pelo cabo
+    assert cat.buscar("CT", 4, 1.5, "Outra") is None
+    pry.padrao = True
+    assert cat.buscar("CT", 4, 1.5) is pry                                   # marcada como padrão
+    c = Cabo("C1", "CT", 1.5, 1, 4, "L", referencia="Outra")
+    c.resolver(cat)
+    assert c.erro and "Referência" in c.erro
+    # leitura das folhas de dados (se os PDFs estiverem na pasta Catalogos)
+    from ocupacao.catalogo_pdf import ler_pdf
+    pdf = os.path.join(RAIZ, "Catalogos", "PRYSMIAN - SINTENAX CTL FLEX.pdf")
+    if os.path.exists(pdf):
+        r = ler_pdf(pdf)
+        assert r["aplicacao"] == "CT" and r["marca"] == "Prysmian" and len(r["itens"]) == 64
+        it = next(i for i in r["itens"] if i["codigo"] == "CT-1x2x1")
+        assert (it["d_condutor"], it["d_externo"], it["peso_kg_km"]) == (1.3, 7.5, 85)
+        assert any(i["peso_kg_km"] >= 1000 for i in r["itens"])   # "1.035" lido como mil e trinta e cinco
+
+
+@teste
 def planilhas_legadas_reproduzidas_pelo_projeto():
     """Importa cada planilha num projeto novo e compara cada trecho com o valor calculado pelo Excel."""
     assert PLANILHAS, "nenhuma planilha .xlsm na pasta"

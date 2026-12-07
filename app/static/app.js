@@ -24,10 +24,34 @@ function aviso(msg, erro = false, ms = 4000) {
 function modal(html) { $('#modal-corpo').innerHTML = html; $('#modal').hidden = false; }
 function fecharModal() { $('#modal').hidden = true; $('#modal-corpo').innerHTML = ''; }
 function chip(s) { const k = s === 'OK' ? 'OK' : s === 'PEND' ? 'PEND' : 'SEM'; return `<span class="st st-${k}">${esc(s || '–')}</span>`; }
-function barra(v, st) {
+// cores de status (mesmas do CSS)
+const COR = { ok: '#2E7D4F', pend: '#C62828', sem: '#B9C2BD', suporte: '#8F9A95', destaque: '#8C4A1C',
+  sem3d: '#7D8783', suporte3d: '#5F6965' };   // no 3D os neutros são mais escuros para aparecer sobre o fundo zinco
+// limite de ocupação = 1 − reserva exigida (a marca tracejada dentro da régua)
+function limiteOcup(tipo, ovReserva) {
+  const p = S.proj?.premissas || {};
+  if (tipo === 'eletroduto') return p.modo === 'corrigido' && vazio(ovReserva) ? null : 1 - (vazio(ovReserva) ? (p.reserva_eletroduto ?? 0.4) : ovReserva);
+  return 1 - (vazio(ovReserva) ? (p.reserva_leito ?? 0.2) : ovReserva);
+}
+// régua de ocupação desenhada como o perfil em U da bandeja
+function barra(v, st, lim = limiteOcup('leito')) {
   if (vazio(v)) return '<span class="muted">–</span>';
-  const cor = st === 'PEND' ? '#e06666' : st === 'OK' ? '#6aa84f' : '#aab4c0';
-  return `<div class="barra"><i style="width:${Math.min(v * 100, 100)}%;background:${cor}"></i><span>${fmt(v * 100, 0)}%</span></div>`;
+  const cls = st === 'PEND' ? 'pend' : st === 'OK' ? 'ok' : '';
+  const marca = lim > 0 && lim < 1 ? `<b style="left:${lim * 100}%"></b>` : '';
+  const tit = `ocupação ${fmt(v * 100, 1)} %` + (marca ? `; limite com reserva ${fmt(lim * 100, 0)} %` : '');
+  return `<div class="calha ${cls}" title="${tit}"><div class="perfil${v > 1 ? ' estoura' : ''}"><i style="width:${Math.min(v * 100, 100)}%"></i>${marca}</div><span>${fmt(v * 100, 0)}%</span></div>`;
+}
+// a régua mostra só a verificação de ocupação (o status geral fica na etiqueta ao lado)
+function stOcupacao(rTrecho) {
+  const sts = (rTrecho?.unidades || []).map(u => S.res.unidades[u]?.st_ocupacao);
+  return sts.includes('PEND') ? 'PEND' : sts.includes('OK') ? 'OK' : '';
+}
+function carimbo() {
+  const el = $('#carimbo'); if (!el) return;
+  if (!S.proj) { el.innerHTML = ''; return; }
+  const i = S.proj.info || {};
+  const c = (rot, v) => `<div><small>${rot}</small><b${v ? '' : ' class="vazio-c"'} title="${esc(v || '')}">${esc(v || '–')}</b></div>`;
+  el.innerHTML = c('Projeto', S.proj.nome) + c('Documento', i.documento) + c('Rev.', i.revisao);
 }
 
 async function api(metodo, url, corpo, ehForm = false) {
@@ -176,6 +200,10 @@ document.addEventListener('change', e => {
   if (!obj) return;
   obj[chave] = lerValor(el);
   if (el.dataset.bind.startsWith('trecho|') && chave === 'tipo' && obj.tipo === 'eletroduto') obj.compartimentos = [];
+  if (el.dataset.bind.startsWith('cat|') && chave === 'padrao' && obj.padrao) {   // um padrão por código
+    S.proj.catalogo.forEach(i => { if (i !== obj && norm(i.codigo) === norm(obj.codigo)) i.padrao = false; });
+    render();
+  }
   salvar();
 });
 
@@ -187,6 +215,7 @@ function render() {
   const rolagens = $$('[data-rola]').map(el => [el.dataset.rola, el.scrollTop]);
   const rolMain = $('#conteudo').scrollTop;
   datalists();
+  carimbo();
   $$('#abas a').forEach(x => x.classList.toggle('ativa', x.dataset.aba === S.aba));
   const modelo = S.aba === 'modelo' && S.proj;
   $('#conteudo').hidden = !!modelo;
@@ -204,34 +233,48 @@ function render() {
 // ---------------------------------------------------------------- Painel
 RENDER.painel = () => {
   const r = S.res.resumo, p = S.proj;
-  const card = (v, rot, cls = '') => `<div class="card ${cls}"><div class="v">${v}</div><div class="r">${rot}</div></div>`;
   const piores = Object.values(S.res.unidades).filter(u => u.status === 'PEND').sort((a, b) => (b.ocupacao_pct || 0) - (a.ocupacao_pct || 0)).slice(0, 12);
   const semNada = !p.trechos.length && !p.cabos.length;
+  const nU = r.n_unidades || 0, ok = r.unidades_ok || 0, pend = r.unidades_pend || 0, sem = r.unidades_sem_cabos || 0;
+  const larg = n => nU ? (n / nU * 100) + '%' : '0';
+  const seg = (n, cls, rot) => n ? `<i class="${cls}" style="width:${larg(n)}" title="${n} ${rot}"></i>` : '';
+  // problemas que pedem ação; "grave" = impede o cálculo ou reprova
+  const questoes = [
+    [r.cabos_com_erro, 'Cabos com formação fora do catálogo', true],
+    [r.cabos_com_pendencia, 'Cabos citando trecho que não existe', true],
+    [r.cabos_segregacao, 'Cabos em trecho de outra família (segregação)', true],
+    [r.cabos_sem_rota, 'Cabos sem rota definida', false],
+    [r.trechos_sem_ifc, 'Trechos sem elemento no IFC', false],
+  ];
+  const tpor = new Map(p.trechos.map(t => [t.id, t]));
+  const limUn = u => limiteOcup(u.tipo, tpor.get(u.trecho)?.ov_reserva);
   return `
-  <h2>${esc(p.nome)} <span class="muted">— modo de cálculo: ${r.modo === 'corrigido' ? 'corrigido (NBR 5410)' : 'legado (igual às planilhas)'}</span></h2>
-  ${semNada ? `<div class="card" style="margin-bottom:14px;max-width:820px"><h3>Como começar</h3>
+  <h2 style="margin-bottom:2px">${esc(p.nome)}</h2>
+  <p class="muted" style="margin:0 0 14px">${r.modo === 'corrigido' ? 'Cálculo no modo corrigido (NBR 5410).' : 'Cálculo no modo legado, igual às planilhas.'} Altere em Premissas.</p>
+  ${semNada ? `<div class="comecar"><h3>Como começar</h3>
     <p><b>Opção A — modelo primeiro:</b> importe o IFC das bandejas. Os trechos são criados a partir da TAG dos segmentos;
     depois cadastre/importe os cabos e monte as rotas (manual ou automática pelo modelo).</p>
     <p><b>Opção B — rotas primeiro:</b> crie os trechos e cabos aqui (ou importe uma planilha antiga .xlsm / lista de cabos).
     Quando o IFC ficar pronto, importe-o e use a aba <i>Vínculos</i> para casar os nomes.</p>
     <button data-acao="imp-ifc">Importar IFC</button> <button class="sec" data-acao="imp-planilha">Importar planilha .xlsm</button>
     <button class="sec" data-acao="imp-lista">Importar lista de cabos</button> <a class="muted" href="/api/modelo_lista_cabos.xlsx">baixar modelo de lista</a></div>` : ''}
-  <div class="cards">
-    ${card(r.n_trechos, 'trechos (' + r.n_unidades + ' unidades de cálculo)')}
-    ${card(r.unidades_ok, 'unidades OK', 'ok')}
-    ${card(r.unidades_pend, 'unidades com pendência', r.unidades_pend ? 'pend' : 'ok')}
-    ${card(r.unidades_sem_cabos, 'unidades sem cabos')}
-    ${card(r.n_cabos, 'cabos')}
-    ${card(r.cabos_sem_rota, 'cabos sem rota', r.cabos_sem_rota ? 'alerta' : 'ok')}
-    ${card(r.cabos_com_pendencia, 'cabos com trecho não encontrado', r.cabos_com_pendencia ? 'alerta' : 'ok')}
-    ${card(r.cabos_com_erro, 'cabos sem formação no catálogo', r.cabos_com_erro ? 'pend' : 'ok')}
-    ${card(r.cabos_segregacao, 'cabos com conflito de segregação', r.cabos_segregacao ? 'alerta' : 'ok')}
-    ${card(r.trechos_sem_ifc, 'trechos sem elemento no IFC', r.trechos_sem_ifc ? 'alerta' : 'ok')}
+  <div class="resumo">
+   <div class="quadro">
+    <h3>Trechos</h3>
+    <div class="contagem"><b>${r.n_trechos}</b><span>trechos, ${nU} unidades de cálculo (compartimentos contam à parte)</span></div>
+    <div class="faixa" role="img" aria-label="${ok} OK, ${pend} reprovadas, ${sem} sem cabos">${seg(ok, 'f-ok', 'OK')}${seg(pend, 'f-pend', 'reprovadas')}${seg(sem, 'f-sem', 'sem cabos')}</div>
+    <div class="faixa-leg"><span style="--c:var(--terra)"><b>${ok}</b>OK</span><span style="--c:var(--sinal)"><b>${pend}</b>reprovadas</span><span style="--c:#B9C2BD"><b>${sem}</b>sem cabos</span></div>
+   </div>
+   <div class="quadro">
+    <h3>Cabos</h3>
+    <div class="contagem"><b>${r.n_cabos}</b><span>cabos cadastrados</span></div>
+    <ul class="questoes">${questoes.map(([n, rot, grave]) => `<li class="${n ? 'ha' + (grave ? ' grave' : '') : 'zero'}"><span>${rot}</span><b>${n || 0}</b></li>`).join('')}</ul>
+   </div>
   </div>
   <div class="duas" style="height:auto">
-   <div class="esq"><h3>Unidades reprovadas (maior ocupação primeiro)</h3>
+   <div class="esq"><h3>Unidades reprovadas, maior ocupação primeiro</h3>
     ${piores.length ? `<table class="t"><thead><tr><th>Unidade</th><th>Tipo</th><th>Ocupação</th><th>Carga</th><th>Vol. comb.</th><th>Status</th></tr></thead><tbody>
-    ${piores.map(u => `<tr data-ir-trecho="${esc(u.trecho)}"><td>${esc(u.id)}</td><td>${esc(u.tipo)}</td><td>${barra(u.ocupacao_pct, u.st_ocupacao === 'PEND' ? 'PEND' : 'OK')}</td>
+    ${piores.map(u => `<tr data-ir-trecho="${esc(u.trecho)}"><td>${esc(u.id)}</td><td>${esc(u.tipo)}</td><td>${barra(u.ocupacao_pct, u.st_ocupacao === 'PEND' ? 'PEND' : 'OK', limUn(u))}</td>
       <td>${u.tipo === 'leito' ? chip(u.st_geral_carga) : '–'}</td><td>${u.tipo === 'leito' ? chip(u.st_geral_vol) : '–'}</td><td>${chip(u.status)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma unidade reprovada.</p>'}
    </div>
    <div class="dir"><h3>Modelo IFC</h3>
@@ -255,7 +298,7 @@ RENDER.trechos = () => {
     const dim = t.tipo === 'eletroduto' ? (t.diametro_pol || fmt(t.diametro_mm, 0) + ' mm') : fmt(t.largura, 0);
     return `<tr data-trecho="${esc(t.id)}" class="${S.selTrecho === t.id ? 'sel' : ''}"><td><b>${esc(t.id)}</b>${(t.compartimentos || []).length && t.tipo !== 'eletroduto' ? ` <span class="chip">${t.compartimentos.length} comp.</span>` : ''}</td>
       <td>${esc(t.tipo)}</td><td>${esc(t.aplicacao)}</td><td class="num">${dim}</td><td class="num">${fmt(t.comprimento, 2)}</td>
-      <td class="num">${r.n_cabos ?? 0}</td><td>${barra(r.ocupacao_pct, r.status)}</td><td>${chip(r.status)}</td>
+      <td class="num">${r.n_cabos ?? 0}</td><td>${barra(r.ocupacao_pct, stOcupacao(r), limiteOcup(t.tipo, t.ov_reserva))}</td><td>${chip(r.status)}</td>
       <td>${(t.ifc_guids || []).length ? `<span title="${t.ifc_guids.length} elementos">✓</span>` : t.ausente_no_ifc ? '<span class="aviso-linha" title="não está mais no IFC">ausente</span>' : '–'}</td></tr>`;
   }).join('');
   return `<div class="duas"><div class="esq" data-rola="trechos">
@@ -317,13 +360,15 @@ function blocoUnidade(u) {
     : `<table class="t" style="margin:6px 0"><thead><tr><th>Verificação</th><th class="num">Valor</th><th class="num">%</th><th>Status</th></tr></thead><tbody>
       <tr><td>Ocupação (área)</td><td class="num">${fmt(u.ocupacao_mm2, 1)} mm²</td><td class="num">${pct(u.ocupacao_pct)}</td><td>${chip(u.st_ocupacao)}</td></tr>
       <tr><td>Reserva</td><td class="num">${fmt(u.reserva_mm2, 1)} mm²</td><td class="num">${pct(u.reserva_pct)}</td><td>${chip(u.st_reserva)}</td></tr></tbody></table>`;
-  return `<h3>${u.compartimento ? 'Compartimento ' + esc(u.compartimento) + ' — ' : 'Resultado — '}${esc(u.aplicacao || 's/ aplicação')} ${chip(u.status)}</h3>
+  const lim = limiteOcup(u.tipo, S.proj.trechos.find(t => t.id === u.trecho)?.ov_reserva);
+  return `<h3>${u.compartimento ? 'Compartimento ' + esc(u.compartimento) + ', ' : 'Resultado, '}${esc(u.aplicacao || 'sem aplicação')} ${chip(u.status)}</h3>
+    <div class="regua-det">${barra(u.ocupacao_pct, u.st_ocupacao, lim)}${lim ? `<span class="muted">tracejado = limite com reserva (${fmt(lim * 100, 0)} %)</span>` : ''}</div>
     ${linhaRes}${corte(u)}
     <div style="display:flex;gap:6px;align-items:center;margin:6px 0"><b style="flex:1">Cabos neste ${u.compartimento ? 'compartimento' : 'trecho'} (${cabos.length})</b>
       <input list="dl-cabos" placeholder="TAG do cabo…" data-add-cabo="${esc(u.id)}" style="width:170px"><button class="peq" data-acao="add-cabo-unid" data-id="${esc(u.id)}">Adicionar</button></div>
     ${cabos.length ? `<table class="t"><thead><tr><th>TAG</th><th>Aplic.</th><th>Formação</th><th class="num">Ø ext [mm]</th><th class="num">Larg. [mm]</th><th></th></tr></thead><tbody>
     ${cabos.map(tag => { const c = S.proj.cabos.find(x => x.tag === tag) || {}; const r = S.res.cabos[tag] || {};
-      return `<tr><td>${esc(tag)}</td><td>${esc(c.aplicacao)}</td><td>${esc((c.n_cabos || 1) + '× ' + (c.n_condutores ?? '?') + '×' + (c.secao ?? '?'))}${c.montagem === 'T' ? ' trif.' : ''}</td>
+      return `<tr><td>${esc(tag)}</td><td>${esc(c.aplicacao)}</td><td>${esc((c.n_cabos || 1) + '× ' + (c.n_condutores ?? '?') + '×' + (vazio(c.secao) ? '?' : String(c.secao).replace('.', ',')) + ' mm²')}${c.montagem === 'T' ? ' trif.' : ''}</td>
       <td class="num">${fmt(r.d_externo, 1)}</td><td class="num">${fmt(r.largura_mm, 1)}</td><td><button class="sec peq" data-acao="rota" data-tag="${esc(tag)}">rota</button>
       <button class="perigo peq" data-acao="tirar-cabo" data-tag="${esc(tag)}" data-id="${esc(u.id)}">✕</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="muted">Nenhum cabo.</p>'}`;
 }
@@ -333,39 +378,98 @@ function corte(u) {
   if (u.tipo === 'eletroduto') {
     const D = u.diametro_mm || 0; if (!D) return '';
     const fr = Math.min(u.ocupacao_pct || 0, 1.5);
-    return `<svg class="corte" viewBox="-60 -60 120 120" style="height:130px"><circle r="50" fill="#fff" stroke="#44546a" stroke-width="2"/>
-      <circle r="${50 * Math.sqrt(Math.min(fr, 1))}" fill="${u.st_ocupacao === 'PEND' ? '#e0666688' : '#6aa84f88'}"/>
+    return `<svg class="corte" viewBox="-60 -60 120 120" style="height:130px"><circle r="50" fill="#fff" stroke="#1F2427" stroke-width="2.5"/>
+      <circle r="${50 * Math.sqrt(Math.min(fr, 1))}" fill="${u.st_ocupacao === 'PEND' ? COR.pend : COR.ok}" fill-opacity=".45"/>
       <text y="4" text-anchor="middle" font-size="9">${pct(u.ocupacao_pct)} da seção</text></svg>`;
   }
   const W = u.largura || 0; if (!W) return '';
-  // desenho ilustrativo: cabos lado a lado (trifólio em triângulo), escala real em mm
-  const itens = [];
-  let x = 0, ymax = 0;
+  const tr = S.proj.trechos.find(t => t.id === u.trecho) || {};
+  const camAdm = Math.max(1, Math.round(numOu(tr.ov_camadas, null) ?? numOu(S.proj.premissas.camadas, 1)));
+  // peças = um cabo (montagem L) ou um trifólio (T). A largura segue a regra do cálculo:
+  // trifólio ocupa 2 diâmetros; circuito MT reserva mais 1 diâmetro de espaço (fator 2).
+  const pecas = [];
   for (const [c, r] of cabos) {
     const d = r.d_externo, n = Math.max(1, Math.round(c.n_cabos || 1));
-    const cor = CORES_APLIC[(c.aplicacao || '').startsWith('MT') ? 'MT' : (c.aplicacao || '').startsWith('INST') ? 'INST' : (c.aplicacao || '').startsWith('CT') ? 'CT' : 'BT'];
-    if ((c.montagem || 'L').toUpperCase() === 'T') {
+    const fMT = (c.aplicacao || '').toUpperCase().startsWith('MT') ? 2 : 1;
+    const cor = corFamilia(c.aplicacao);
+    if ((c.montagem || 'L').toUpperCase() === 'T' && n > 1) {
       for (let i = 0; i < n; i += 3) {
-        itens.push(`<circle cx="${x + d / 2}" cy="${-d / 2}" r="${d / 2}" fill="${cor}" fill-opacity=".75"><title>${esc(c.tag)}</title></circle>`);
-        if (i + 1 < n) itens.push(`<circle cx="${x + 1.5 * d}" cy="${-d / 2}" r="${d / 2}" fill="${cor}" fill-opacity=".75"><title>${esc(c.tag)}</title></circle>`);
-        if (i + 2 < n) itens.push(`<circle cx="${x + d}" cy="${-d / 2 - d * 0.866}" r="${d / 2}" fill="${cor}" fill-opacity=".75"><title>${esc(c.tag)}</title></circle>`);
-        x += 2 * d; ymax = Math.max(ymax, d * 1.87);
+        const k = Math.min(3, n - i);
+        pecas.push({ tag: c.tag, d, k, tri: true, w: (k === 3 ? 2 * d : k * d) * fMT, h: k === 3 ? d * 1.866 : d, cor });
       }
-    } else {
-      for (let i = 0; i < n; i++) { itens.push(`<circle cx="${x + d / 2}" cy="${-d / 2}" r="${d / 2}" fill="${cor}" fill-opacity=".75"><title>${esc(c.tag)}</title></circle>`); x += d; }
-      ymax = Math.max(ymax, d);
-    }
+    } else for (let i = 0; i < n; i++) pecas.push({ tag: c.tag, d, k: 1, tri: false, w: d * fMT, h: d, cor });
   }
-  const H = Math.max(ymax * 1.3, W * 0.12, 30);
-  const L = Math.max(W, x) * 1.04;
-  const ocup = u.ocupacao_mm || 0;
-  return `<svg class="corte" viewBox="${-L * 0.02} ${-H * 1.15} ${L} ${H * 1.35}" style="height:120px" preserveAspectRatio="xMidYMid meet">
-    <rect x="0" y="${-H}" width="${W}" height="${H}" fill="none" stroke="#44546a" stroke-width="${L / 300}"/>
-    <rect x="0" y="${H * 0.03}" width="${Math.min(ocup, L)}" height="${H * 0.1}" fill="${u.st_ocupacao === 'PEND' ? '#e06666' : '#6aa84f'}"><title>ocupação calculada ${fmt(ocup, 1)} mm</title></rect>
-    ${itens.join('')}
-    ${x > W ? `<line x1="${W}" x2="${W}" y1="${-H}" y2="${H * 0.15}" stroke="#c00000" stroke-dasharray="${L / 100}" stroke-width="${L / 400}"/>` : ''}
-  </svg><div class="muted">Desenho ilustrativo (cabos lado a lado). Barra inferior = ocupação calculada pela regra da planilha.</div>`;
+  if (!pecas.length) return '';
+  // arrumação por gravidade, maiores primeiro: cada peça vai para o ponto mais baixo onde cabe
+  // na largura do leito (mais à esquerda no empate). O topo ocupado é guardado como um perfil.
+  pecas.sort((a, b) => b.h - a.h || b.w - a.w);
+  const larg = Math.max(W, ...pecas.map(p => p.w));
+  let perfil = [{ x0: 0, x1: larg, y: 0, cam: 0 }];
+  const sob = (x, w) => perfil.filter(s => s.x0 < x + w - 1e-6 && s.x1 > x + 1e-6);
+  for (const p of pecas) {
+    const lim = Math.max(W, p.w);
+    const cands = [...new Set([0, ...perfil.map(s => s.x0), ...perfil.map(s => s.x1 - p.w)])].filter(x => x >= -1e-6 && x + p.w <= lim + 1e-6);
+    let melhor = null;
+    for (const x of cands) {
+      const y = Math.max(...sob(x, p.w).map(s => s.y));
+      if (!melhor || y < melhor.y - 1e-6 || (Math.abs(y - melhor.y) <= 1e-6 && x < melhor.x)) melhor = { x, y };
+    }
+    p.x = Math.max(0, melhor.x); p.y0 = melhor.y;
+    p.cam = 1 + Math.max(0, ...sob(p.x, p.w).filter(s => s.y >= p.y0 - 1e-6).map(s => s.cam));
+    const x1 = p.x + p.w, novoP = [];
+    for (const s of perfil) {
+      if (s.x1 <= p.x + 1e-6 || s.x0 >= x1 - 1e-6) { novoP.push(s); continue; }
+      if (s.x0 < p.x) novoP.push({ ...s, x1: p.x });
+      if (s.x1 > x1) novoP.push({ ...s, x0: x1 });
+    }
+    novoP.push({ x0: p.x, x1, y: p.y0 + p.h, cam: p.cam });
+    perfil = novoP.sort((a, b) => a.x0 - b.x0);
+  }
+  const nCam = Math.max(...pecas.map(p => p.cam));
+  const pilha = Math.max(...pecas.map(p => p.y0 + p.h));
+  const Ht = numOu(tr.altura, 0) > 0 ? numOu(tr.altura) : Math.max(pilha * 1.15, W * 0.15);
+  const topo = Math.max(Ht, pilha) * 1.06;
+  // escala: cabe em ~560 × 230 px; textos e traços com tamanho fixo na tela
+  const padE = larg * 0.07, padD = larg * 0.03, padB = topo * 0.05;
+  const vbW = larg + padE + padD, vbH = topo + padB;
+  const esc1 = Math.min(560 / vbW, 230 / vbH), px = 1 / esc1;
+  const circulo = (cx, cy, p, fora) => `<circle cx="${cx}" cy="${cy}" r="${p.d / 2}" fill="${p.cor}" fill-opacity=".8" stroke="${fora ? COR.pend : '#fff'}" stroke-width="${fora ? 2 * px : 0.8 * px}"><title>${esc(p.tag)}, ${p.cam}ª camada${fora ? ' (acima das camadas admitidas)' : ''}</title></circle>`;
+  const desenho = [], rotulos = [];
+  for (const p of pecas) {
+    const d = p.d, y = -(p.y0 + d / 2), fora = p.cam > camAdm;
+    if (p.tri) {
+      desenho.push(circulo(p.x + d / 2, y, p, fora));
+      if (p.k >= 2) desenho.push(circulo(p.x + 1.5 * d, y, p, fora));
+      if (p.k === 3) desenho.push(circulo(p.x + d, y - d * 0.866, p, fora));
+    } else desenho.push(circulo(p.x + d / 2, y, p, fora));
+  }
+  for (let k = 1; k <= nCam; k++) {   // rótulo de cada camada na altura média dos seus cabos
+    const ps = pecas.filter(p => p.cam === k);
+    const ym = ps.reduce((s, p) => s + p.y0 + p.h / 2, 0) / ps.length;
+    rotulos.push(`<text x="${-6 * px}" y="${-ym}" text-anchor="end" dominant-baseline="middle" font-size="${11 * px}" fill="${k > camAdm ? COR.pend : '#545E63'}">${k}ª</text>`);
+  }
+  const avisos = [];
+  if (nCam > camAdm) avisos.push(`As camadas acima da ${camAdm}ª (contorno vermelho) passam do número de camadas admitido.`);
+  if (pilha > Ht && numOu(tr.altura, 0) > 0) avisos.push(`A pilha de cabos (${fmt(pilha, 0)} mm) passa da altura do leito (${fmt(Ht, 0)} mm).`);
+  if (larg > W + 1e-6) avisos.push('Há cabo mais largo que o leito.');
+  const mt = /^MT/i.test(u.aplicacao || '') ? ' Em MT o cálculo soma ainda 40 mm de folga.' : '';
+  const NOMES_FAM = { MT: 'Média tensão', BT: 'Baixa tensão / força', CT: 'Controle', INST: 'Instrumentação' };
+  const fams = [...new Set(cabos.map(([c]) => familia(c.aplicacao)))];
+  const legenda = fams.length > 1 ? `<div class="legenda">${fams.map(f => `<span><i style="background:${CORES_APLIC[f]};opacity:.8"></i>${NOMES_FAM[f]}</span>`).join('')}</div>` : '';
+  return `<svg class="corte" viewBox="${-padE} ${-topo} ${vbW} ${vbH}" style="height:${Math.round(vbH * esc1)}px" preserveAspectRatio="xMidYMid meet" role="img"
+      aria-label="Corte do leito com ${nCam} camada(s) de cabos">
+    ${desenho.join('')}
+    ${rotulos.join('')}
+    <path d="M0 ${-Ht} V0 H${W} V${-Ht}" fill="none" stroke="#1F2427" stroke-width="${2.5 * px}" stroke-linejoin="miter"/>
+  </svg>${legenda}<div class="muted">Desenho ilustrativo em escala: ${nCam} ${nCam === 1 ? 'camada' : 'camadas'} na largura de ${fmt(W, 0)} mm, cabos maiores embaixo, cada um no ponto mais baixo onde cabe.
+    O cálculo soma as larguras dos cabos (${fmt(u.ocupacao_mm, 1)} mm) e divide pela largura × camadas admitidas (${fmt(W, 0)} × ${camAdm}).${mt}</div>
+    ${avisos.map(a => `<div class="aviso-linha">${a}</div>`).join('')}`;
 }
+function familia(aplic) {
+  const a = (aplic || '').toUpperCase();
+  return a.startsWith('MT') ? 'MT' : a.startsWith('INST') ? 'INST' : a.startsWith('CT') ? 'CT' : 'BT';
+}
+const corFamilia = aplic => CORES_APLIC[familia(aplic)];
 
 // ---------------------------------------------------------------- Cabos
 RENDER.cabos = () => {
@@ -377,9 +481,12 @@ RENDER.cabos = () => {
     if (S.filtroStC && (S.filtroStC === 'OK' ? st.st !== 'OK' : st.st === 'OK')) return;
     const b = k => `cabo|${i}|${k}`;
     const rotaTxt = (c.rota || []).map(x => `<span class="chip${(r.pendentes || []).includes(x) ? ' ruim' : ''}">${esc(x)}</span>`).join('') + (c.rota_pendente || []).map(x => `<span class="chip ruim" title="texto da rota original sem trecho">${esc(x)}</span>`).join('');
-    lin.push(`<tr><td style="min-width:120px">${inp(b('tag'), c.tag)}</td><td style="min-width:95px">${inp(b('aplicacao'), c.aplicacao, { tipo: 'maius', lista: 'dl-aplic-cabo' })}</td>
+    lin.push(`<tr><td style="min-width:150px">${inp(b('tag'), c.tag)}</td><td style="min-width:95px">${inp(b('aplicacao'), c.aplicacao, { tipo: 'maius', lista: 'dl-aplic-cabo' })}</td>
       <td style="width:62px">${inp(b('n_cabos'), c.n_cabos, { tipo: 'num' })}</td><td style="width:62px">${inp(b('n_condutores'), c.n_condutores, { tipo: 'num' })}</td>
       <td style="width:70px">${inp(b('secao'), c.secao, { tipo: 'num' })}</td><td style="width:54px">${sel(b('montagem'), (c.montagem || 'L').toUpperCase(), [['L', 'L'], ['T', 'T']])}</td>
+      <td style="min-width:150px">${(r.opcoes || []).length > 1 || c.referencia ? sel(b('referencia'), c.referencia || '',
+        [['', 'padrão' + (c.referencia ? '' : ': ' + (r.referencia || '–'))], ...[...new Set([...(r.opcoes || []), ...(c.referencia ? [c.referencia] : [])])].map(o => [o, o])])
+        : `<span class="muted">${esc(r.referencia || '–')}</span>`}</td>
       <td style="min-width:90px">${inp(b('origem'), c.origem)}</td><td style="min-width:90px">${inp(b('destino'), c.destino)}</td>
       <td style="cursor:pointer;min-width:200px" data-acao="rota" data-tag="${esc(c.tag)}" title="clique para editar a rota">${rotaTxt || '<span class="muted">(definir rota)</span>'}</td>
       <td class="num">${fmt(r.comprimento_circuito, 1)}</td><td class="num">${fmt(r.d_externo, 1)}</td>
@@ -390,9 +497,9 @@ RENDER.cabos = () => {
     <span class="muted">${lin.length} de ${S.proj.cabos.length}</span><span style="flex:1"></span>
     <a class="muted" href="/api/modelo_lista_cabos.xlsx">modelo de lista (.xlsx)</a>
     <button class="sec" data-acao="imp-lista">Importar lista</button><button data-acao="novo-cabo">+ Novo cabo</button></div>
-  <div data-rola="cabos"><table class="t"><thead><tr><th>TAG</th><th>Aplicação</th><th title="nº de cabos do circuito">Nº cabos</th><th title="nº de condutores (ou pares/ternas)">Nº cond.</th><th>Seção [mm²]</th><th title="L = linear, T = trifólio">Mont.</th>
+  <div data-rola="cabos"><table class="t"><thead><tr><th>TAG</th><th>Aplicação</th><th title="nº de cabos do circuito">Nº cabos</th><th title="nº de condutores (ou pares/ternas)">Nº cond.</th><th>Seção [mm²]</th><th title="L = linear, T = trifólio">Mont.</th><th title="marca/referência do catálogo">Referência</th>
     <th>Origem</th><th>Destino</th><th>Rota</th><th class="num">Compr. [m]</th><th class="num">Ø ext</th><th>Status</th><th></th></tr></thead>
-    <tbody>${lin.join('') || '<tr><td colspan="13" class="muted">Nenhum cabo.</td></tr>'}</tbody></table></div>`;
+    <tbody>${lin.join('') || '<tr><td colspan="14" class="muted">Nenhum cabo.</td></tr>'}</tbody></table></div>`;
 };
 
 // editor de rota (modal)
@@ -458,13 +565,13 @@ function corElemento(g) {
   const ifcEl = S.proj.ifc?.elementos?.[g];
   const r = S.res.elementos[g];
   const destacado = S.destaque && S.destaque.has(g);
-  if (S.destaque && !destacado) return { cor: '#c9d0d8', opac: ifcEl ? 0.25 : 0.06, visivel: S.contexto3d || !!ifcEl };
-  if (!ifcEl) return { cor: '#d5d9de', opac: 0.12, visivel: S.contexto3d };
-  if (ifcEl[0] === 'suporte') return { cor: '#9aa5b1', opac: 0.6 };
-  if (destacado && S.modo3d === 'status') return { cor: '#1f6feb', opac: 1 };
-  if (!r) return { cor: '#bfc6cf', opac: 0.9 };
+  if (S.destaque && !destacado) return { cor: '#AAB3AF', opac: ifcEl ? 0.3 : 0.08, visivel: S.contexto3d || !!ifcEl };
+  if (!ifcEl) return { cor: '#AAB3AF', opac: 0.15, visivel: S.contexto3d };
+  if (ifcEl[0] === 'suporte') return { cor: COR.suporte3d, opac: 0.6 };
+  if (destacado && S.modo3d === 'status') return { cor: COR.destaque, opac: 1 };
+  if (!r) return { cor: COR.sem3d, opac: 0.9 };
   if (S.modo3d === 'ocupacao') {
-    const v = r.ocupacao_pct; if (vazio(v)) return { cor: '#bfc6cf', opac: 0.9 };
+    const v = r.ocupacao_pct; if (vazio(v)) return { cor: COR.sem3d, opac: 0.9 };
     const cor = v > 1 ? '#c00000' : v > 0.8 ? '#e69138' : v > 0.5 ? '#f1c232' : v > 0.2 ? '#93c47d' : '#38761d';
     return { cor, opac: 1 };
   }
@@ -472,14 +579,14 @@ function corElemento(g) {
     const t = S.proj.trechos.find(x => x.id === r.trecho.split(' / ')[0]);
     return { cor: CORES_APLIC[(t?.aplicacao || '').toUpperCase()] || '#999999', opac: 1 };
   }
-  return { cor: r.status === 'OK' ? '#6aa84f' : r.status === 'PEND' ? '#e06666' : '#b7bec7', opac: 1 };
+  return { cor: r.status === 'OK' ? COR.ok : r.status === 'PEND' ? COR.pend : COR.sem3d, opac: 1 };
 }
 RENDER.modelo = async () => {
   const pn = $('#painel-3d');
   if (!S.proj.ifc?.glb) { pn.innerHTML = ''; $('#viewer').innerHTML = `<div class="vazio">Importe um IFC para ver o modelo 3D.<br><button data-acao="imp-ifc">Importar IFC</button></div>`; return; }
   const g = S.sel3d, e = g && S.proj.ifc.elementos[g], r = g && S.res.elementos[g];
-  const legenda = S.modo3d === 'ocupacao' ? [['#38761d', '≤20%'], ['#93c47d', '≤50%'], ['#f1c232', '≤80%'], ['#e69138', '≤100%'], ['#c00000', '>100%'], ['#bfc6cf', 'sem cálculo']]
-    : S.modo3d === 'aplicacao' ? Object.entries(CORES_APLIC) : [['#6aa84f', 'OK'], ['#e06666', 'Pendente'], ['#b7bec7', 'Sem cabos / sem trecho'], ['#9aa5b1', 'Suporte'], ['#1f6feb', 'Destaque']];
+  const legenda = S.modo3d === 'ocupacao' ? [['#38761d', '≤20%'], ['#93c47d', '≤50%'], ['#f1c232', '≤80%'], ['#e69138', '≤100%'], ['#c00000', '>100%'], [COR.sem3d, 'sem cálculo']]
+    : S.modo3d === 'aplicacao' ? Object.entries(CORES_APLIC) : [[COR.ok, 'OK'], [COR.pend, 'Pendente'], [COR.sem3d, 'Sem cabos ou sem trecho'], [COR.suporte3d, 'Suporte'], [COR.destaque, 'Destaque']];
   pn.innerHTML = `<h3 style="margin-top:0">Visualização</h3>
     <div class="grade" style="grid-template-columns:90px 1fr"><label>Colorir por</label><select id="modo3d">${[['status', 'Status'], ['ocupacao', 'Ocupação %'], ['aplicacao', 'Aplicação']].map(([v, r2]) => `<option value="${v}"${S.modo3d === v ? ' selected' : ''}>${r2}</option>`).join('')}</select>
     <label>Contexto</label><label><input type="checkbox" id="ctx3d"${S.contexto3d ? ' checked' : ''}> mostrar demais elementos</label></div>
@@ -579,25 +686,55 @@ RENDER.premissas = () => {
 };
 
 // ---------------------------------------------------------------- Catálogo
+const rotuloItem = it => [it.marca, it.referencia].filter(Boolean).join(' ') || 'Planilha (legado)';
+// "BT-1x3x95" → "3 × 95 mm²"; INST(P)/INST(T) contam pares/ternas
+function formacaoTxt(codigo) {
+  const m = /^(.*)-\d+[xX](\d+)[xX]([\d.,]+)$/.exec(String(codigo || '').trim());
+  if (!m) return '';
+  const n = +m[2], s = m[3].replace('.', ',');
+  const un = /\(P\)/i.test(m[1]) ? (n === 1 ? ' par' : ' pares') : /\(T\)/i.test(m[1]) ? (n === 1 ? ' terna' : ' ternas') : '';
+  return `${n}${un} × ${s} mm²`;
+}
 RENDER.catalogo = () => {
   const f = norm(S.filtroCat);
-  const usados = new Set(Object.values(S.res.cabos).map(r => norm(r.chave)));
+  const usados = new Set(Object.values(S.res.cabos).filter(r => !r.erro).map(r => norm(r.chave) + '|' + norm(r.referencia)));
   const faltando = [...new Set(Object.values(S.res.cabos).filter(r => r.erro && r.chave).map(r => r.chave))];
+  const refs = [...new Set(S.proj.catalogo.map(rotuloItem))].sort();
   const lin = [];
+  let n = 0;
   S.proj.catalogo.forEach((it, i) => {
-    if (f && !norm(it.codigo).includes(f)) return;
-    if (lin.length > 400) return;
-    lin.push(`<tr><td>${inp(`cat|${i}|codigo`, it.codigo, { tipo: 'maius' })}</td><td>${inp(`cat|${i}|d_condutor`, it.d_condutor, { tipo: 'num' })}</td>
-      <td>${inp(`cat|${i}|d_externo`, it.d_externo, { tipo: 'num' })}</td><td>${inp(`cat|${i}|peso_kg_km`, it.peso_kg_km, { tipo: 'num' })}</td>
-      <td>${usados.has(norm(it.codigo)) ? '<span class="chip">em uso</span>' : ''}</td><td><button class="perigo peq" data-acao="cat-del" data-i="${i}">✕</button></td></tr>`);
+    const rot = rotuloItem(it);
+    if (S.filtroRef && rot !== S.filtroRef) return;
+    if (f && !(norm(it.codigo).includes(f) || norm(rot).includes(f))) return;
+    n++;
+    if (lin.length >= 300) return;
+    const b = k => `cat|${i}|${k}`;
+    const emUso = usados.has(norm(it.codigo) + '|' + norm(rot));
+    lin.push(`<tr><td style="min-width:120px">${inp(b('codigo'), it.codigo, { tipo: 'maius' })}</td>
+      <td style="white-space:nowrap">${esc(formacaoTxt(it.codigo))}</td>
+      <td style="min-width:80px">${inp(b('marca'), it.marca)}</td><td style="min-width:150px">${inp(b('referencia'), it.referencia)}</td>
+      <td style="min-width:70px">${inp(b('tensao_isolamento'), it.tensao_isolamento)}</td>
+      <td style="min-width:90px">${inp(b('isolacao'), it.isolacao)}</td><td style="min-width:90px">${inp(b('cobertura'), it.cobertura)}</td>
+      <td style="width:70px">${inp(b('d_condutor'), it.d_condutor, { tipo: 'num' })}</td><td style="width:70px">${inp(b('esp_isolacao'), it.esp_isolacao, { tipo: 'num' })}</td>
+      <td style="width:70px">${inp(b('d_externo'), it.d_externo, { tipo: 'num' })}</td><td style="width:70px">${inp(b('peso_kg_km'), it.peso_kg_km, { tipo: 'num' })}</td>
+      <td style="width:70px">${inp(b('rcc'), it.rcc, { tipo: 'num' })}</td>
+      <td style="text-align:center"><input type="checkbox" data-bind="${b('padrao')}"${it.padrao ? ' checked' : ''} title="usar esta referência quando o cabo não escolher"></td>
+      <td class="muted" style="white-space:nowrap" title="${esc(it.documento || '')}">${esc(it.fonte || '')}</td>
+      <td>${emUso ? '<span class="chip">em uso</span>' : ''}</td><td><button class="perigo peq" data-acao="cat-del" data-i="${i}">✕</button></td></tr>`);
   });
-  return `<div class="filtros"><input id="filtro-cat" placeholder="Filtrar código (ex.: BT-1x3x95)…" value="${esc(S.filtroCat)}">
-    <span class="muted">${S.proj.catalogo.length} itens${lin.length > 400 ? ' — mostrando os primeiros 400, use o filtro' : ''}</span><span style="flex:1"></span>
+  return `<div class="filtros"><input id="filtro-cat" placeholder="Filtrar código ou referência (ex.: BT-1x3x95, Sintenax)…" value="${esc(S.filtroCat)}" style="width:280px">
+    <select id="filtro-ref"><option value="">Todas as marcas/referências</option>${refs.map(r => `<option${S.filtroRef === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select>
+    <span class="muted">${n} de ${S.proj.catalogo.length} itens${n > lin.length ? ' — mostrando 300, use os filtros' : ''}</span><span style="flex:1"></span>
+    <button class="sec" data-acao="cat-pdf">Importar catálogo de fabricante (PDF)</button>
+    <button class="sec" data-acao="cat-trazer">Trazer itens do catálogo padrão</button>
     <button data-acao="cat-add">+ Item</button></div>
     ${faltando.length ? `<p class="aviso-linha">Formações usadas por cabos e ausentes do catálogo: ${faltando.map(k => `<a class="chip ruim" data-acao="cat-add" data-cod="${esc(k)}" style="cursor:pointer">+ ${esc(k)}</a>`).join('')}</p>` : ''}
-    <p class="muted">Código = APLICAÇÃO-1xNºCONDUTORESxSEÇÃO (seção com vírgula decimal, ex.: CT-1x4x2,5; INST(P)-1x1x1,5). Diâmetros em mm, peso em kg/km.</p>
-    <div data-rola="cat"><table class="t" style="max-width:820px"><thead><tr><th>Código</th><th>Ø condutor [mm]</th><th>Ø externo [mm]</th><th>Peso [kg/km]</th><th></th><th></th></tr></thead>
-    <tbody>${lin.join('')}</tbody></table></div>`;
+    <p class="muted">Código = APLICAÇÃO-1xNºCONDUTORESxSEÇÃO, com a seção em mm² (ex.: CT-1x4x2,5 = 4 × 2,5 mm²; INST(P)-1x1x1,5 = 1 par × 1,5 mm²). Diâmetros em mm, peso em kg/km, resistência em Ω/km a 20 °C.
+    Pode haver várias marcas/referências com o mesmo código: o cabo usa a referência escolhida na aba Cabos; sem escolha, a marcada como <b>padrão</b>; sem padrão, a da planilha (legado).</p>
+    <div data-rola="cat" style="overflow:auto"><table class="t"><thead><tr><th>Código</th><th title="nº de condutores (ou pares/ternas) × seção">Formação</th><th>Marca</th><th>Referência</th><th>Tensão</th><th>Isolação</th><th>Cobertura</th>
+    <th>Ø cond. [mm]</th><th>Esp. isol. [mm]</th><th>Ø ext. [mm]</th><th>Peso [kg/km]</th><th>R 20°C [Ω/km]</th><th>Padrão</th><th>Fonte</th><th></th><th></th></tr></thead>
+    <tbody>${lin.join('')}</tbody></table></div>
+    <input type="file" id="arq-catpdf" accept=".pdf" multiple hidden>`;
 };
 
 // ---------------------------------------------------------------- IFC / mapeamento
@@ -667,6 +804,22 @@ async function importarPlanilha(arq) {
     ${Object.entries(r).filter(([, v]) => Array.isArray(v)).map(([k, v]) => listaHtml(k.replace(/_/g, ' '), v)).join('')}
     <p class="muted">Se o IFC já foi importado, use a aba Vínculos para casar trechos da planilha com os do modelo.</p>
     <button data-acao="fechar-modal">OK</button> <button class="sec" data-acao="ir-aba" data-aba="vinculos">Ir para Vínculos</button>`);
+}
+async function importarCatalogoPdf(arqs) {
+  await flush();
+  const fd = new FormData();
+  arqs.forEach(a => fd.append('arquivo', a));
+  aviso('Lendo ' + arqs.length + ' catálogo(s)…', false, 120000);
+  const d = await api('POST', `/api/projetos/${S.pid}/catalogo_pdf`, fd, true);
+  $('#aviso').hidden = true;
+  aplicarEstado(d); render();
+  modal(`<h2>Catálogos importados</h2><table class="t"><thead><tr><th>Arquivo</th><th>Marca / referência</th><th>Tensão</th><th>Aplicação</th><th class="num">Cabos</th><th class="num">Novos</th><th class="num">Atualizados</th></tr></thead><tbody>
+    ${d.relatorio_catalogo.map(r => `<tr><td>${esc(r.arquivo)}</td><td>${esc(r.marca + ' ' + r.referencia)}</td><td>${esc(r.tensao)}</td><td>${esc(r.aplicacao)}</td>
+      <td class="num">${r.itens}</td><td class="num">${r.novos}</td><td class="num">${r.atualizados}</td></tr>
+      ${r.avisos.length ? `<tr><td colspan="7" class="aviso-linha">${r.avisos.map(esc).join('<br>')}</td></tr>` : ''}`).join('')}</tbody></table>
+    <p class="muted">A aplicação (BT, CT, CTBL, INST…) é sugerida pelo nome do produto. Se estiver errada, corrija o código dos itens na aba Catálogo
+    (filtre pela referência). Para um cabo usar estes dados, escolha a referência na aba Cabos ou marque a referência como padrão.</p>
+    <button data-acao="fechar-modal">OK</button>`);
 }
 async function importarLista(arq) {
   const d = await enviarArquivo('lista_cabos', arq);
@@ -790,6 +943,13 @@ const ACOES = {
     aviso(id ? (n ? 'Compartimentos ajustados pela tabela.' : 'Já estava conforme a tabela (ou o trecho não tem compartimentos C e I).') : `${n} leito(s) C/I ajustado(s).`);
     render();
   },
+  'cat-pdf': () => $('#arq-catpdf').click(),
+  'cat-trazer': async () => {
+    await flush();
+    const d = await api('POST', `/api/projetos/${S.pid}/catalogo_padrao`, {});
+    aplicarEstado(d); render();
+    aviso(`Catálogo padrão: ${d.relatorio_catalogo.novos} itens novos, ${d.relatorio_catalogo.atualizados} atualizados.`);
+  },
   'cat-del': el => { S.proj.catalogo.splice(+el.dataset.i, 1); salvar(); render(); },
   'usar-tag': el => {
     const pf = JSON.parse(S.perfilEd ?? JSON.stringify(S.proj.ifc.perfil));
@@ -823,9 +983,12 @@ document.addEventListener('click', async e => {
   const tr = e.target.closest('tr[data-trecho]');
   if (tr && !e.target.closest('input,select,button')) { S.selTrecho = tr.dataset.trecho; render(); return; }
   const exp = e.target.closest('[data-exp]');
-  if (exp) { $('.menu').classList.remove('aberto'); await flush(); window.location = `/api/projetos/${S.pid}/exportar/${exp.dataset.exp}`; return; }
-  if (e.target.id === 'bt-exportar') { $('.menu').classList.toggle('aberto'); return; }
-  if (!e.target.closest('.menu')) $('.menu')?.classList.remove('aberto');
+  const fecharMenus = (exceto) => $$('.menu.aberto').forEach(m => m !== exceto && m.classList.remove('aberto'));
+  if (exp) { fecharMenus(); await flush(); window.location = `/api/projetos/${S.pid}/exportar/${exp.dataset.exp}`; return; }
+  const abre = e.target.closest('.menu > button');
+  if (abre) { const m = abre.parentElement; fecharMenus(m); m.classList.toggle('aberto'); return; }
+  if (e.target.closest('.menu-itens button')) fecharMenus();
+  else if (!e.target.closest('.menu')) fecharMenus();
   const a = e.target.closest('[data-acao]');
   if (a && ACOES[a.dataset.acao]) {
     if (!S.proj && a.dataset.acao !== 'novo' && a.dataset.acao !== 'fechar-modal') return aviso('Crie ou abra um projeto primeiro.', true);
@@ -849,6 +1012,7 @@ document.addEventListener('change', e => {
   const id = e.target.id;
   if (id === 'filtro-st-trechos') { S.filtroStT = e.target.value; render(); }
   if (id === 'filtro-st-cabos') { S.filtroStC = e.target.value; render(); }
+  if (id === 'filtro-ref') { S.filtroRef = e.target.value; render(); }
   if (id === 'modo3d') { S.modo3d = e.target.value; RENDER.modelo(); }
   if (id === 'ctx3d') { S.contexto3d = e.target.checked; RENDER.modelo(); }
   if (id === 'sel-projeto') abrirProjeto(e.target.value).catch(err => aviso(err.message, true));
@@ -857,6 +1021,10 @@ document.addEventListener('change', e => {
     if (!S.proj) { aviso('Crie ou abra um projeto primeiro.', true); e.target.value = ''; return; }
     const f = e.target.files[0]; e.target.value = '';
     arqs[id](f).catch(err => { $('#aviso').hidden = true; aviso(err.message, true, 10000); });
+  }
+  if (id === 'arq-catpdf' && e.target.files.length) {
+    const fs = [...e.target.files]; e.target.value = '';
+    importarCatalogoPdf(fs).catch(err => { $('#aviso').hidden = true; aviso(err.message, true, 10000); });
   }
   if (id === 'arq-perfil' && e.target.files[0]) {
     e.target.files[0].text().then(t => { S.perfilEd = t; e.target.value = ''; render(); });
