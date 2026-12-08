@@ -45,6 +45,7 @@ PERFIL_PADRAO = {
                             {"sufixo": "I", "fracao": 0.5, "aplicacao": "INST"}]},
         {"padrao": r"\bMT\b|M[EÉ]DIA\s+TENS", "aplicacao": "MT"},
         {"padrao": r"\bINST|INSTRUMENT", "aplicacao": "INST"},
+        {"padrao": r"\bREDES?\b|\bLT\s*-?\s*R\b|\bUTP\b", "aplicacao": "R"},
         {"padrao": r"\bCONTROLE\b|\bLT\s*-?\s*C\b|\bCT\b", "aplicacao": "CT"},
         {"padrao": r"\bLT\s*-?\s*F|FOR[CÇ]A|\bBT\b|BAIXA\s+TENS", "aplicacao": "BT"},
     ],
@@ -491,13 +492,18 @@ def agrupar_trechos(registros, arestas, perfil, avisos) -> list[dict]:
                 por[g]["tag"] = f"SEM TAG {i}"
 
     grupos = defaultdict(list)
-    divisoes = {}
+    divisoes, larg_tag, divergentes = {}, {}, defaultdict(set)
     for r in segs:
         lt = largura_da_tag(r["tag"]) if (r["tipo"] == "leito" and perfil.get("largura_na_tag", True)) else None
-        if lt and (not r["largura"] or abs(r["largura"] - lt[0]) <= 5):
+        if lt:
+            # a largura escrita na TAG manda: a medida pela geometria falha em peças curtas (ex.: 0,6 m num leito
+            # de 600 mm, em que comprimento e largura se confundem) e criaria trechos soltos
             nome = lt[1]
             r["trecho"] = nome
             grupos[nome].append(r)
+            larg_tag[nome] = lt[0]
+            if r["largura"] and abs(r["largura"] - lt[0]) > 5:
+                divergentes[nome].add(int(round(r["largura"])))
             if lt[2]:
                 divisoes[nome] = lt[2]
             continue
@@ -526,7 +532,7 @@ def agrupar_trechos(registros, arestas, perfil, avisos) -> list[dict]:
         aplic, comps = aplicacao_por_regras(texto, perfil)
         if tipo != "leito":
             comps = []
-        largura = float(larg[0][0]) if larg else None
+        largura = float(larg_tag[nome]) if nome in larg_tag else (float(larg[0][0]) if larg else None)
         for c in comps:
             c["largura"] = round(largura * c.pop("fracao")) if largura else None
             c["apelidos"] = []
@@ -549,4 +555,8 @@ def agrupar_trechos(registros, arestas, perfil, avisos) -> list[dict]:
         })
         if partes > 1:
             avisos.append(f"Trecho '{nome}' aparece em {partes} partes desconectadas no modelo.")
+    if divergentes:
+        ex = "; ".join(f"{n}: medido {', '.join(map(str, sorted(v)))} mm" for n, v in sorted(divergentes.items())[:12])
+        avisos.append(f"{len(divergentes)} trechos têm peças com largura medida diferente da escrita na TAG; "
+                      f"foi usada a da TAG. Confira se a TAG está certa: {ex}" + ("…" if len(divergentes) > 12 else ""))
     return sorted(trechos, key=lambda t: t["id"])

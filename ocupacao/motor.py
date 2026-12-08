@@ -29,6 +29,11 @@ class Premissas:
     # "legado"   -> idêntico às planilhas (padrão)
     # "corrigido" -> corrige OBS-3 (override de carga na reserva) e OBS-5 (limites NBR 5410 em eletrodutos)
     modo: str = "legado"
+    # carga com reserva: "cabos" -> N-1997 9.1.3: a seção reserva do projeto (reserva × largura × camadas)
+    #   cheia de cabos com o mesmo peso por mm de largura dos cabos do trecho;
+    # "exigida" -> soma a carga da reserva exigida (ex.: 20 % da capacidade);
+    # "livre" -> soma a carga de toda a largura livre (regra das planilhas)
+    carga_reserva: str = "exigida"
 
 
 # NBR 5410 6.2.11.1.6 — taxa máxima de ocupação de eletrodutos (modo corrigido)
@@ -61,6 +66,8 @@ class ItemCatalogo:
 
 def _num_br(v) -> str:
     """Formata número como o Excel pt-BR concatena: 2.5 -> '2,5', 4.0 -> '4'."""
+    if v is None:
+        return ""   # formação incompleta: a chave não acha item no catálogo (e o cabo fica com erro)
     if isinstance(v, str):
         return v.strip().replace(".", ",")
     if float(v).is_integer():
@@ -131,9 +138,12 @@ class Catalogo:
                     return it
             return None
         if tensao:
-            its = [it for it in its if it.marca and norm_tensao(it.tensao) == norm_tensao(tensao)]
-            if not its:
-                return None
+            da_tensao = [it for it in its if it.marca and norm_tensao(it.tensao) == norm_tensao(tensao)]
+            if da_tensao:
+                its = da_tensao
+            elif any(it.marca for it in its):
+                return None   # o fabricante tem essa formação, mas em outra tensão
+            # nenhum fabricante tem essa formação: usa a tabela das planilhas (sem tensão informada)
         padrao = next((it for it in its if it.padrao), None)
         if padrao:
             return padrao
@@ -152,7 +162,7 @@ class Catalogo:
 @dataclass
 class Cabo:
     tag: str                 # CX
-    aplicacao: str           # CY  MT8,7/15 | MTAL.. | BT | CT | CTBL | INST(P) | INST(T)
+    aplicacao: str           # CY  MT8,7/15 | MTAL.. | BT | CT | CTBL | INST(P) | INST(T) | UTP
     secao: object            # CZ  mm²
     n_cabos: float           # DA  nº de cabos do circuito
     n_condutores: float      # DB  nº condutores (força/controle) ou pares/ternas (inst.)
@@ -211,7 +221,7 @@ class Cabo:
         if self.d_externo is None or self.d_condutor is None:
             return None
         ap = str(self.aplicacao).upper()
-        k = self.n_condutores * 2 if ap == "INST(P)" else self.n_condutores * 3 if ap == "INST(T)" else self.n_condutores
+        k = self.n_condutores * 2 if ap in ("INST(P)", "UTP") else self.n_condutores * 3 if ap == "INST(T)" else self.n_condutores
         area_mm2 = PI * (self.d_externo / 2) ** 2 - PI * (self.d_condutor / 2) ** 2 * k
         return area_mm2 * 1000 / 1_000_000 * self.n_cabos
 
@@ -221,6 +231,14 @@ class Cabo:
         if self.d_externo is None:
             return None
         return PI * (self.d_externo / 2) ** 2 * self.n_cabos
+
+
+def carga_reserva_cabos(kg_cabos: float, largura_cabos_mm: float, reserva: float, largura: float, camadas: float) -> float:
+    """N-1997 9.1.3: peso [kg/m] dos cabos futuros com a seção reserva do projeto (reserva × largura × camadas)
+    totalmente preenchida por cabos de mesmo peso por mm de largura que os cabos já previstos no trecho."""
+    if not largura_cabos_mm:
+        return 0.0
+    return kg_cabos / largura_cabos_mm * (reserva or 0) * (largura or 0) * (camadas or 1)
 
 
 def cabo_passa_no_trecho(nome_trecho: str, rota: str) -> bool:
@@ -313,7 +331,13 @@ def calcular_leito(t: TrechoLeito, p: Premissas) -> ResultadoLeito:
     st_carga = "-" if carga_pct is None else ("OK" if carga_pct <= 1 else "PEND")
     res_perm = cap_kg - carga if carga is not None and cap_kg else None
     kg_res = kgadm if p.modo == "corrigido" else p.kg_m_100mm       # [OBS-3] legado usa H2 geral, ignora override 344
-    res100 = abs(res_mm * kg_res / 100) if res_mm is not None and carga_pct is not None else None
+    if p.carga_reserva == "cabos":
+        # N-1997 9.1.3: cabos futuros = seção reserva definida no projeto totalmente preenchida por cabos
+        res100 = (carga_reserva_cabos(sk, s, _or(t.ov_reserva, p.reserva_leito), t.largura, cam)
+                  if res_mm is not None and carga_pct is not None else None)
+    else:
+        larg_res = res_mm if p.carga_reserva == "livre" or res_mm is None else _or(t.ov_reserva, p.reserva_leito) * t.largura
+        res100 = abs(larg_res * kg_res / 100) if res_mm is not None and carga_pct is not None else None
     res_carga_pct = res100 / cap_kg if res100 is not None and cap_kg else None
     st_res_carga = "-" if res_carga_pct is None or carga_pct is None else ("OK" if res_carga_pct + carga_pct <= 1 else "PEND")
     st2 = "OK" if st_carga == "OK" and st_res_carga == "OK" else "PEND"

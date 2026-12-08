@@ -9,9 +9,9 @@ const norm = s => String(s ?? '').replace(/\s+/g, '').toUpperCase();
 const numOu = (v, padrao = null) => { if (vazio(v) || (typeof v === 'string' && !v.trim())) return padrao; const x = Number(String(v).replace(',', '.')); return isNaN(x) ? padrao : x; };
 
 const APLIC_CABO = ['MT3,6/6', 'MT6/10', 'MT8,7/15', 'MT12/20', 'MT15/25', 'MT20/35', 'MTAL3,6/6', 'MTAL6/10', 'MTAL8,7/15',
-  'MTAL12/20', 'MTAL15/25', 'MTAL20/35', 'BT', 'CT', 'CTBL', 'INST(P)', 'INST(T)'];
-const APLIC_TRECHO = ['MT', 'BT', 'CT', 'INST', 'C/I', 'F'];
-const CORES_APLIC = { MT: '#c00000', BT: '#e69138', F: '#e69138', CT: '#3d85c6', INST: '#6aa84f', 'C/I': '#8e7cc3' };
+  'MTAL12/20', 'MTAL15/25', 'MTAL20/35', 'BT', 'CT', 'CTBL', 'INST(P)', 'INST(T)', 'UTP'];
+const APLIC_TRECHO = ['MT', 'BT', 'CT', 'INST', 'C/I', 'F', 'R'];
+const CORES_APLIC = { MT: '#c00000', BT: '#e69138', F: '#e69138', CT: '#3d85c6', INST: '#6aa84f', 'C/I': '#8e7cc3', R: '#46bdc6', REDE: '#46bdc6' };
 
 const S = { pid: null, proj: null, res: null, aba: 'painel', selTrecho: null, filtroT: '', filtroStT: '', filtroC: '', filtroStC: '',
   filtroCat: '', viewer: null, viewerUrl: null, sel3d: null, modo3d: 'status', contexto3d: true, destaque: null, vinculos: null };
@@ -107,14 +107,131 @@ async function abrirProjeto(pid) {
   S.selTrecho = null; S.vinculos = null; S.destaque = null; S.viewerUrl = null;
   render();
 }
-async function novoProjeto() {
-  const nome = prompt('Nome do projeto:', 'Ocupação de leitos - ');
-  if (!nome) return;
+async function novoProjeto() { abrirAssistente(); }
+
+// ---------------------------------------------------------------- assistente de projeto novo (passo a passo)
+// 1 dados do projeto → 2 premissas → 3 modelo IFC → 4 lista de cabos → 5 conferência.
+// O projeto é criado ao sair do passo 1; os passos seguintes já gravam nele (dá para fechar a qualquer momento).
+const PASSOS_ASSIST = ['Projeto', 'Premissas', 'Modelo IFC', 'Lista de cabos', 'Conferência'];
+function abrirAssistente() {
+  S.assist = { passo: 0, dados: { nome: '', documento: '', revisao: '0', cliente: '', unidade: '', responsavel: '' },
+    ifc: null, lista: null, listaPrevia: null };
+  renderAssist();
+}
+function renderAssist() {
+  const a = S.assist; if (!a) return;
+  const trilha = `<ol class="assist-passos">${PASSOS_ASSIST.map((p, i) =>
+    `<li class="${i < a.passo ? 'feito' : i === a.passo ? 'atual' : ''}">${esc(p)}</li>`).join('')}</ol>`;
+  const corpo = [assistProjeto, assistPremissas, assistIfc, assistLista, assistConferencia][a.passo]();
+  modal(`<div class="assist"><h2>Novo projeto</h2>${trilha}<div class="assist-corpo">${corpo}</div></div>`);
+  const foco = $('#modal-corpo [autofocus]'); if (foco) foco.focus();
+}
+function rodapeAssist({ voltar = true, pular = '', proximo = 'Próximo', acao = 'assist-prox' } = {}) {
+  return `<div class="assist-pe">${voltar ? '<button class="sec" data-acao="assist-volta">Voltar</button>' : ''}<span style="flex:1"></span>
+    ${pular ? `<button class="sec" data-acao="assist-prox">${esc(pular)}</button>` : ''}<button data-acao="${acao}">${esc(proximo)}</button></div>`;
+}
+function assistProjeto() {
+  const d = S.assist.dados;
+  const c = (k, rot, ph = '', extra = '') => `<label>${rot}</label><input id="as-${k}" value="${esc(d[k])}" placeholder="${esc(ph)}" ${extra}>`;
+  return `<p class="muted">Identificação que vai no carimbo e na memória de cálculo. Só o nome é obrigatório; o resto pode ser preenchido depois na aba Premissas.</p>
+    <div class="grade" style="grid-template-columns:180px 1fr">
+      ${c('nome', 'Nome do projeto', 'ex.: Ocupação de leitos - CWA-03', 'autofocus')}
+      ${c('documento', 'Nº do documento', 'ex.: P24082-MC-003')}${c('revisao', 'Revisão')}
+      ${c('cliente', 'Cliente')}${c('unidade', 'Unidade / área', 'ex.: CWA-03')}${c('responsavel', 'Responsável')}
+    </div>${rodapeAssist({ voltar: false, proximo: 'Criar projeto', acao: 'assist-criar' })}`;
+}
+function assistPremissas() {
+  const p = S.proj.premissas;
+  return `<p class="muted">Os valores já vêm com o padrão. Mude só o que for diferente neste projeto; tudo continua editável na aba Premissas.</p>
+    <div class="grade" style="grid-template-columns:260px 1fr">
+      <label>Modo de cálculo</label>${sel('prem|modo', p.modo, [['legado', 'Legado — reproduz as planilhas'], ['corrigido', 'Corrigido — NBR 5410 e correções']])}
+      <label>Tensão dos cabos de BT</label>${sel('prem|tensao_bt', p.tensao_bt || '', [['', 'Não definida (escolher por cabo)'], ...tensoesBT().map(t => [t, t])])}
+      <label>Reserva em leitos [%]</label>${inp('prem|reserva_leito', p.reserva_leito, { tipo: 'pct' })}
+      <label>Reserva em eletrodutos [%]</label>${inp('prem|reserva_eletroduto', p.reserva_eletroduto, { tipo: 'pct' })}
+      <label>Nº de camadas admitido</label>${inp('prem|camadas', p.camadas, { tipo: 'num' })}
+      <label>Carga admissível [kg/m por 100 mm]</label>${inp('prem|kg_m_100mm', p.kg_m_100mm, { tipo: 'num' })}
+      <label>Peso próprio padrão do leito [kg/m]</label>${inp('prem|carga_propria_padrao', p.carga_propria_padrao, { tipo: 'num' })}
+      <label>Carga com reserva em leitos</label>${sel('prem|carga_reserva', p.carga_reserva || 'exigida', [['cabos', 'Reserva cheia de cabos iguais aos do trecho (N-1997 9.1.3)'], ['exigida', 'Soma só a reserva exigida da carga admissível (ex.: 20 %)'], ['livre', 'Soma toda a largura livre (planilhas antigas)']])}
+      <label>Carga em leitos com septo</label>${sel('prem|carga_septo', p.carga_septo || 'leito', [['leito', 'Leito inteiro: peso próprio + cabos dos dois lados'], ['separado', 'Cada lado com o peso do leito inteiro']])}
+    </div>${rodapeAssist({ voltar: false })}`;
+}
+function assistIfc() {
+  const ms = S.proj.ifc?.modelos || [], r = S.assist.ifc;
+  const nIfc = S.proj.trechos.filter(t => (t.ifc_guids || []).length).length;
+  return `<p class="muted">Os arquivos IFC do modelo 3D (bandejas, eletrocalhas e eletrodutos). Projeto dividido por área? Escolha todos de uma vez.
+    Os trechos são agrupados pela TAG.</p>
+    <p><button data-acao="assist-ifc">${ms.length ? 'Adicionar mais arquivos IFC…' : 'Escolher arquivos IFC…'}</button>
+    <input type="file" id="assist-arq-ifc" accept=".ifc" multiple hidden></p>
+    ${ms.length ? `<div class="assist-ok"><b>${ms.length} ${ms.length > 1 ? 'arquivos' : 'arquivo'}:</b> ${ms.map(m => esc(m.nome)).join(', ')}<br>
+      ${S.proj.trechos.length} trechos (${nIfc} com elementos no modelo)${r ? `; nesta importação: ${(r.novos || []).length} novos, ${(r.atualizados || []).length} atualizados` : ''}.</div>
+      ${(S.proj.ifc?.diagnostico?.avisos || []).length ? `<details><summary class="aviso-linha">${S.proj.ifc.diagnostico.avisos.length} aviso(s) da leitura</summary><ul class="lista-av">${S.proj.ifc.diagnostico.avisos.slice(0, 12).map(x => `<li class="aviso-linha">${esc(x)}</li>`).join('')}</ul></details>` : ''}`
+      : '<p class="muted">Sem IFC, os trechos podem vir da planilha ou ser criados à mão na aba Trechos.</p>'}
+    ${rodapeAssist({ pular: ms.length ? '' : 'Pular, sem IFC', proximo: 'Próximo' })}`;
+}
+function assistLista() {
+  const r = S.assist.lista, pv = S.assist.listaPrevia;
+  let meio;
+  if (pv) {
+    meio = `<p><b>${esc(pv.arq.name)}</b>: ${pv.cabos} cabos em ${pv.secoes.length} seções. Marque as que entram no projeto:</p>
+      <div class="lista-secoes">${pv.secoes.map((s, i) => `<label><input type="checkbox" class="sec-assist" data-i="${i}" checked>
+        ${esc(s.nome || 'Sem seção')} <span class="muted">(${s.cabos})</span></label>`).join('')}</div>
+      <p><button data-acao="assist-lista-ok">Importar as seções marcadas</button> <button class="sec" data-acao="assist-lista-cancela">Outro arquivo</button></p>`;
+  } else {
+    meio = `<p><button data-acao="assist-lista">${S.proj.cabos.length ? 'Importar outra lista…' : 'Escolher a lista de cabos…'}</button>
+      <input type="file" id="assist-arq-lista" accept=".xlsx,.xlsm,.csv" hidden>
+      <a class="muted" href="/api/modelo_lista_cabos.xlsx" style="margin-left:8px">modelo de lista (.xlsx)</a></p>`;
+  }
+  const ok = S.proj.cabos.length ? `<div class="assist-ok"><b>${S.proj.cabos.length} cabos no projeto</b>${r ? ` (nesta importação: ${r.novos} novos, ${r.atualizados} atualizados, ${r.ignorados} linhas ignoradas)` : ''}.
+    ${r && (r.sem_formacao || []).length ? `<br><span class="aviso-linha">${r.sem_formacao.length} sem formação na lista: ficam com erro até completar.</span>` : ''}</div>` : '';
+  return `<p class="muted">Planilha com uma linha por cabo (.xlsx, .xlsm ou .csv). O app reconhece as colunas TAG, formação, isolação, DE, PARA e trecho/rota,
+    inclusive listas "DE-PARA" com seções. Também pode pular e cadastrar os cabos depois na aba Cabos.</p>${meio}${ok}
+    ${rodapeAssist({ pular: S.proj.cabos.length ? '' : 'Pular, sem lista', proximo: 'Ver conferência' })}`;
+}
+function assistConferencia() {
+  const R = S.res || { cabos: {}, trechos: {} }, cabos = S.proj.cabos;
+  const erro = cabos.filter(c => R.cabos[c.tag]?.erro).length;
+  const semRota = cabos.filter(c => !(c.rota || []).length).length;
+  const rotaPend = cabos.filter(c => (R.cabos[c.tag]?.pendentes || []).length || (c.rota_pendente || []).length).length;
+  const seg = cabos.filter(c => (R.cabos[c.tag]?.segregacao || []).length).length;
+  const trs = S.proj.trechos, reprov = trs.filter(t => R.trechos[t.id]?.status === 'PEND').length;
+  const comCabos = trs.filter(t => (R.trechos[t.id]?.n_cabos || 0) > 0).length;
+  const semIfc = trs.filter(t => !(t.ifc_guids || []).length).length;
+  const linha = (rot, v, ruim, aba) => `<tr><td>${rot}</td><td class="num"><b${ruim && v ? ' class="txt-pend"' : ''}>${v}</b></td>
+    <td>${ruim && v && aba ? `<button class="sec peq" data-acao="assist-ir" data-aba="${aba}">ver</button>` : ''}</td></tr>`;
+  return `<p class="muted">Resumo do projeto montado. O que estiver em vermelho precisa de ajuste antes de emitir a memória.</p>
+    <table class="t assist-tab"><tbody>
+      ${linha('Trechos', trs.length)}${linha('Trechos com cabos', comCabos)}${linha('Trechos reprovados', reprov, true, 'trechos')}
+      ${linha('Trechos sem elemento no IFC', semIfc, !!(S.proj.ifc?.modelos || []).length, 'vinculos')}
+      ${linha('Cabos', cabos.length)}${linha('Cabos sem item no catálogo', erro, true, 'vinculos')}
+      ${linha('Cabos sem rota', semRota, true, 'cabos')}${linha('Cabos com trecho da rota não encontrado', rotaPend, true, 'vinculos')}
+      ${linha('Conflitos de segregação', seg, true, 'vinculos')}
+    </tbody></table>
+    ${rodapeAssist({ proximo: 'Concluir', acao: 'assist-fim' })}`;
+}
+async function assistCriar() {
+  const d = S.assist.dados;
+  for (const k of Object.keys(d)) d[k] = ($('#as-' + k)?.value ?? d[k]).trim();
+  if (!d.nome) { aviso('Dê um nome ao projeto.', true); return $('#as-nome')?.focus(); }
   await flush();
-  const d = await api('POST', '/api/projetos', { nome });
-  aplicarEstado(d);
-  await listarProjetos(d.id);
-  render();
+  const r = await api('POST', '/api/projetos', { nome: d.nome });
+  aplicarEstado(r);
+  Object.assign(S.proj.info, { titulo: d.nome, documento: d.documento, revisao: d.revisao || '0', cliente: d.cliente,
+    unidade: d.unidade, responsavel: d.responsavel });
+  await enviar();
+  await listarProjetos(r.id);
+  S.aba = 'painel'; render();
+  S.assist.passo = 1; renderAssist();
+}
+async function assistImportarLista(arq, secoes) {
+  if (secoes === undefined) {
+    const fd = new FormData(); fd.append('arquivo', arq); fd.append('previa', '1');
+    await flush();
+    const pv = await api('POST', `/api/projetos/${S.pid}/lista_cabos`, fd, true);
+    if ((pv.secoes || []).filter(s => s.nome).length > 1) { S.assist.listaPrevia = { arq, secoes: pv.secoes, cabos: pv.cabos }; return renderAssist(); }
+  }
+  const d = await enviarArquivo('lista_cabos', arq, secoes ? { secoes: JSON.stringify(secoes) } : {});
+  S.assist.lista = d.relatorio_lista; S.assist.listaPrevia = null;
+  renderAssist();
 }
 
 // ---------------------------------------------------------------- índices
@@ -207,6 +324,56 @@ document.addEventListener('change', e => {
   salvar();
 });
 
+// ---------------------------------------------------------------- ordenação das tabelas (clique no cabeçalho)
+// Vale para as tabelas com a classe "ord". A ordem fica em S.ordem por aba e tabela e é reaplicada a cada render.
+const COLADOR = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
+function valorCelula(td) {
+  if (!td) return '';
+  const c = td.querySelector('input,select');
+  const t = c ? (c.tagName === 'SELECT' ? (c.options[c.selectedIndex]?.text || '') : c.value) : td.textContent;
+  return t.trim();
+}
+function numeroCelula(t) {   // "5,78" | "1.234,5" | "60 mm" | "45%" -> número; texto -> null
+  const m = t.replace(/\s/g, '').match(/^-?(\d{1,3}(\.\d{3})+|\d+)(,\d+)?(?=[^\d.,]|$)/);
+  return m ? parseFloat(m[0].replace(/\./g, '').replace(',', '.')) : null;
+}
+function chaveTabela(tab) { return `${S.aba}:${$$('#conteudo table.ord').indexOf(tab)}`; }
+function aplicarOrdem() {
+  S.ordem = S.ordem || {};
+  $$('#conteudo table.ord').forEach(tab => {
+    const o = S.ordem[chaveTabela(tab)];
+    tab.querySelectorAll('thead th').forEach((th, i) => {
+      th.classList.toggle('ordenavel', !!th.textContent.trim());
+      th.classList.toggle('asc', !!o && o.col === i && o.dir === 1);
+      th.classList.toggle('desc', !!o && o.col === i && o.dir === -1);
+    });
+    if (!o) return;
+    // tabelas com grupos (ex.: cabos por tipo) têm um tbody por grupo: ordena dentro de cada um
+    [...tab.tBodies].forEach(corpo => {
+      const fixas = [...corpo.rows].filter(r => r.classList.contains('grupo'));
+      const linhas = [...corpo.rows].filter(r => !r.classList.contains('grupo'));
+      if (linhas.length < 2 || linhas.some(r => r.cells.length === 1 && r.cells[0].colSpan > 1)) return;
+      const vals = new Map(linhas.map(r => [r, valorCelula(r.cells[o.col])]));
+      const vazio = v => v === '' || v === '–' || v === '-';
+      linhas.sort((a, b) => {
+        const va = vals.get(a), vb = vals.get(b);
+        if (vazio(va) || vazio(vb)) return vazio(va) - vazio(vb);     // vazios sempre no fim
+        const na = numeroCelula(va), nb = numeroCelula(vb);
+        return o.dir * (na !== null && nb !== null && na !== nb ? na - nb : COLADOR.compare(va, vb));
+      });
+      corpo.append(...fixas, ...linhas);
+    });
+  });
+}
+function clicarCabecalho(th) {
+  const tab = th.closest('table'), k = chaveTabela(tab), col = [...th.parentElement.children].indexOf(th);
+  S.ordem = S.ordem || {};
+  const o = S.ordem[k];
+  // 1º clique: crescente; 2º: decrescente; 3º: volta à ordem original
+  S.ordem[k] = !o || o.col !== col ? { col, dir: 1 } : o.dir === 1 ? { col, dir: -1 } : undefined;
+  render();
+}
+
 // ---------------------------------------------------------------- render
 const RENDER = {};
 function render() {
@@ -222,6 +389,7 @@ function render() {
   $('#aba-modelo').hidden = !modelo;
   if (!S.proj) { $('#conteudo').innerHTML = `<div class="vazio"><h2>Nenhum projeto aberto</h2><button data-acao="novo">+ Criar projeto</button></div>`; return; }
   if (modelo) RENDER.modelo(); else $('#conteudo').innerHTML = RENDER[S.aba]();
+  aplicarOrdem();
   $('#conteudo').scrollTop = rolMain;
   rolagens.forEach(([k, t]) => { const el = $(`[data-rola="${k}"]`); if (el) el.scrollTop = t; });
   if (key) {
@@ -274,7 +442,7 @@ RENDER.painel = () => {
   </div>
   <div class="duas" style="height:auto">
    <div class="esq"><h3>Unidades reprovadas, maior ocupação primeiro</h3>
-    ${piores.length ? `<table class="t"><thead><tr><th>Unidade</th><th>Tipo</th><th>Ocupação</th><th>Carga</th><th>Vol. comb.</th><th>Status</th></tr></thead><tbody>
+    ${piores.length ? `<table class="t ord"><thead><tr><th>Unidade</th><th>Tipo</th><th>Ocupação</th><th>Carga</th><th>Vol. comb.</th><th>Status</th></tr></thead><tbody>
     ${piores.map(u => `<tr data-ir-trecho="${esc(u.trecho)}"><td>${esc(u.id)}</td><td>${esc(u.tipo)}</td><td>${barra(u.ocupacao_pct, u.st_ocupacao === 'PEND' ? 'PEND' : 'OK', limUn(u))}</td>
       <td>${u.tipo === 'leito' ? chip(u.st_geral_carga) : '–'}</td><td>${u.tipo === 'leito' ? chip(u.st_geral_vol) : '–'}</td><td>${chip(u.status)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma unidade reprovada.</p>'}
    </div>
@@ -307,7 +475,7 @@ RENDER.trechos = () => {
       <select id="filtro-st-trechos">${[['', 'Todos'], ['PEND', 'Reprovados'], ['OK', 'OK'], ['SEM CABOS', 'Sem cabos'], ['SEMIFC', 'Sem IFC']].map(([v, r]) => `<option value="${v}"${S.filtroStT === v ? ' selected' : ''}>${r}</option>`).join('')}</select>
       <span class="muted">${lst.length} de ${S.proj.trechos.length}</span><span style="flex:1"></span>
       <button data-acao="novo-trecho">+ Novo trecho</button></div>
-    <table class="t"><thead><tr><th>Trecho</th><th>Tipo</th><th>Aplic.</th><th class="num">Larg./Ø</th><th class="num">Compr. [m]</th><th class="num">Cabos</th><th>Ocupação</th><th>Status</th><th>IFC</th></tr></thead>
+    <table class="t ord"><thead><tr><th>Trecho</th><th>Tipo</th><th>Aplic.</th><th class="num">Larg./Ø</th><th class="num">Compr. [m]</th><th class="num">Cabos</th><th>Ocupação</th><th>Status</th><th>IFC</th></tr></thead>
     <tbody>${linhas || '<tr><td colspan="9" class="muted">Nenhum trecho.</td></tr>'}</tbody></table></div>
     <div class="dir" data-rola="det-trecho">${detalheTrecho()}</div></div>`;
 };
@@ -344,7 +512,7 @@ function detalheTrecho() {
       ${comps.map((c, i) => `<tr><td>${inp(`comp|${t.id}|${i}|sufixo`, c.sufixo, { tipo: 'maius' })}</td><td>${inp(`comp|${t.id}|${i}|largura`, c.largura, { tipo: 'num' })}</td>
         <td>${inp(`comp|${t.id}|${i}|aplicacao`, c.aplicacao, { tipo: 'maius', lista: 'dl-aplic-trecho' })}</td><td>${inp(`comp|${t.id}|${i}|apelidos`, c.apelidos, { tipo: 'lista' })}</td>
         <td><button class="perigo peq" data-acao="del-comp" data-id="${esc(t.id)}" data-i="${i}">✕</button></td></tr>`).join('')}</tbody></table>
-        <p class="muted">Cada compartimento é calculado separadamente (ex.: C/I → C e I). Cabos citando o trecho inteiro vão para o compartimento da sua família.</p>` : '<p class="muted">Sem divisão — o leito é calculado inteiro.</p>'}` : ''}
+        <p class="muted">Cada compartimento tem a sua ocupação (ex.: C/I → C e I)${(S.proj.premissas.carga_septo || 'leito') === 'leito' ? '; a carga é a do leito inteiro, com os cabos dos dois lados' : ''}. Cabos citando o trecho inteiro vão para o compartimento da sua família.</p>` : '<p class="muted">Sem divisão — o leito é calculado inteiro.</p>'}` : ''}
     ${us.map(u => blocoUnidade(u)).join('')}`;
 }
 
@@ -355,8 +523,8 @@ function blocoUnidade(u) {
       <tr><td>Ocupação (largura)</td><td class="num">${fmt(u.ocupacao_mm, 1)} / ${fmt(u.largura, 0)} mm</td><td class="num">${pct(u.ocupacao_pct)}</td><td>${chip(u.st_ocupacao)}</td></tr>
       <tr><td>Reserva</td><td class="num">${fmt(u.reserva_mm, 1)} mm</td><td class="num">${pct(u.reserva_pct)}</td><td>${chip(u.st_reserva)}</td></tr>
       <tr><td>Camadas necessárias</td><td class="num">${fmt(u.camadas_necessarias, 0)}</td><td></td><td></td></tr>
-      <tr><td>Carga (cabos + leito)</td><td class="num">${fmt(u.carga_kg_m, 2)} kg/m</td><td class="num">${pct(u.carga_pct)}</td><td>${chip(u.st_carga)}</td></tr>
-      <tr><td>Carga c/ reserva</td><td class="num">${fmt(u.reserva_100_kg_m, 2)} kg/m</td><td class="num">${pct(u.reserva_carga_pct)}</td><td>${chip(u.st_reserva_carga)}</td></tr>
+      <tr><td${u.carga_leito_inteiro ? ' title="Peso próprio do leito + cabos dos dois lados do septo, contra a carga admissível da largura total"' : ''}>${u.carga_leito_inteiro ? `Carga do leito inteiro (${fmt(u.carga_adm_kg_m, 1)} kg/m adm.)` : 'Carga (cabos + leito)'}</td><td class="num">${fmt(u.carga_kg_m, 2)} kg/m</td><td class="num">${pct(u.carga_pct)}</td><td>${chip(u.st_carga)}</td></tr>
+      <tr><td title="Carga atual somada à carga que a reserva poderá receber">Carga + reserva</td><td class="num">${u.reserva_100_kg_m == null ? '–' : fmt(u.carga_kg_m + u.reserva_100_kg_m, 2) + ' kg/m'}</td><td class="num">${u.reserva_carga_pct == null ? '–' : pct(u.carga_pct + u.reserva_carga_pct)}</td><td>${chip(u.st_reserva_carga)}</td></tr>
       <tr><td>Volume combustível</td><td class="num">${fmt(u.vol_comb, 3)} dm³/m</td><td class="num">${pct(u.vol_comb_pct)}</td><td>${chip(u.st_vol_comb)}</td></tr></tbody></table>`
     : `<table class="t" style="margin:6px 0"><thead><tr><th>Verificação</th><th class="num">Valor</th><th class="num">%</th><th>Status</th></tr></thead><tbody>
       <tr><td>Ocupação (área)</td><td class="num">${fmt(u.ocupacao_mm2, 1)} mm²</td><td class="num">${pct(u.ocupacao_pct)}</td><td>${chip(u.st_ocupacao)}</td></tr>
@@ -393,12 +561,14 @@ function corte(u) {
     const d = r.d_externo, n = Math.max(1, Math.round(c.n_cabos || 1));
     const fMT = (c.aplicacao || '').toUpperCase().startsWith('MT') ? 2 : 1;
     const cor = corFamilia(c.aplicacao);
-    if ((c.montagem || 'L').toUpperCase() === 'T' && n > 1) {
+    const tri = (c.montagem || 'L').toUpperCase() === 'T' && n > 1;
+    const info = `${c.aplicacao || '?'} · ${n}× ${c.n_condutores ?? '?'}×${vazio(c.secao) ? '?' : String(c.secao).replace('.', ',')} mm²${tri ? ' trifólio' : ''} · Ø ${fmt(d, 1)} mm`;
+    if (tri) {
       for (let i = 0; i < n; i += 3) {
         const k = Math.min(3, n - i);
-        pecas.push({ tag: c.tag, d, k, tri: true, w: (k === 3 ? 2 * d : k * d) * fMT, h: k === 3 ? d * 1.866 : d, cor });
+        pecas.push({ tag: c.tag, info, d, k, tri: true, w: (k === 3 ? 2 * d : k * d) * fMT, h: k === 3 ? d * 1.866 : d, cor });
       }
-    } else for (let i = 0; i < n; i++) pecas.push({ tag: c.tag, d, k: 1, tri: false, w: d * fMT, h: d, cor });
+    } else for (let i = 0; i < n; i++) pecas.push({ tag: c.tag, info, d, k: 1, tri: false, w: d * fMT, h: d, cor });
   }
   if (!pecas.length) return '';
   // arrumação por gravidade, maiores primeiro: cada peça vai para o ponto mais baixo onde cabe
@@ -434,7 +604,9 @@ function corte(u) {
   const padE = larg * 0.07, padD = larg * 0.03, padB = topo * 0.05;
   const vbW = larg + padE + padD, vbH = topo + padB;
   const esc1 = Math.min(560 / vbW, 230 / vbH), px = 1 / esc1;
-  const circulo = (cx, cy, p, fora) => `<circle cx="${cx}" cy="${cy}" r="${p.d / 2}" fill="${p.cor}" fill-opacity=".8" stroke="${fora ? COR.pend : '#fff'}" stroke-width="${fora ? 2 * px : 0.8 * px}"><title>${esc(p.tag)}, ${p.cam}ª camada${fora ? ' (acima das camadas admitidas)' : ''}</title></circle>`;
+  // passar o mouse: dica com TAG, formação e camada; os outros cabos esmaecem (ver dicaCorte)
+  const circulo = (cx, cy, p, fora) => `<circle class="cb" cx="${cx}" cy="${cy}" r="${p.d / 2}" fill="${p.cor}" fill-opacity=".8" stroke="${fora ? COR.pend : '#fff'}" stroke-width="${fora ? 2 * px : 0.8 * px}"
+    data-tag="${esc(p.tag)}" data-dica="${esc(p.info)} · ${p.cam}ª camada${fora ? ' (acima das admitidas)' : ''}"/>`;
   const desenho = [], rotulos = [];
   for (const p of pecas) {
     const d = p.d, y = -(p.y0 + d / 2), fora = p.cam > camAdm;
@@ -454,7 +626,7 @@ function corte(u) {
   if (pilha > Ht && numOu(tr.altura, 0) > 0) avisos.push(`A pilha de cabos (${fmt(pilha, 0)} mm) passa da altura do leito (${fmt(Ht, 0)} mm).`);
   if (larg > W + 1e-6) avisos.push('Há cabo mais largo que o leito.');
   const mt = /^MT/i.test(u.aplicacao || '') ? ' Em MT o cálculo soma ainda 40 mm de folga.' : '';
-  const NOMES_FAM = { MT: 'Média tensão', BT: 'Baixa tensão / força', CT: 'Controle', INST: 'Instrumentação' };
+  const NOMES_FAM = { MT: 'Média tensão', BT: 'Baixa tensão / força', CT: 'Controle', INST: 'Instrumentação', REDE: 'Rede' };
   const fams = [...new Set(cabos.map(([c]) => familia(c.aplicacao)))];
   const legenda = fams.length > 1 ? `<div class="legenda">${fams.map(f => `<span><i style="background:${CORES_APLIC[f]};opacity:.8"></i>${NOMES_FAM[f]}</span>`).join('')}</div>` : '';
   return `<svg class="corte" viewBox="${-padE} ${-topo} ${vbW} ${vbH}" style="height:${Math.round(vbH * esc1)}px" preserveAspectRatio="xMidYMid meet" role="img"
@@ -470,21 +642,36 @@ function familia(aplic) {
   const a = (aplic || '').toUpperCase();
   if (a.startsWith('MT')) return 'MT';
   if (a.startsWith('INST')) return 'INST';
+  if (a === 'UTP') return 'REDE';
   if (a.startsWith('CT')) return 'CT';
   const tp = (S.proj?.premissas?.tipos_cabo || []).find(t => String(t.codigo).toUpperCase() === a);   // tipo criado pelo usuário
-  return tp ? ({ INST: 'INST', CONTROLE: 'CT' }[tp.familia] || 'BT') : 'BT';
+  return tp ? ({ INST: 'INST', CONTROLE: 'CT', REDE: 'REDE' }[tp.familia] || 'BT') : 'BT';
 }
 const corFamilia = aplic => CORES_APLIC[familia(aplic)];
 
 // ---------------------------------------------------------------- Cabos
+// grupo da tabela de cabos: [ordem, título da linha separadora]
+function grupoCabo(aplic) {
+  const a = (aplic || '').toUpperCase().trim();
+  if (a.startsWith('MT')) return [0, 'Cabos de Média Tensão'];
+  if (a.startsWith('BT')) return [1, 'Cabos de Força (Baixa Tensão)'];
+  if (a.startsWith('CT')) return [2, 'Cabos de Controle'];
+  if (a.startsWith('INST')) return [3, 'Cabos de Instrumentação'];
+  if (a === 'UTP') return [4, 'Cabos de Rede'];
+  const tp = (S.proj?.premissas?.tipos_cabo || []).find(t => String(t.codigo).toUpperCase() === a);
+  if (tp) return [5, `Cabos de ${tp.nome || tp.codigo}`];
+  return a ? [6, `Cabos ${a}`] : [7, 'Cabos sem aplicação'];
+}
 RENDER.cabos = () => {
   const f = norm(S.filtroC);
-  const lin = [];
+  const lin = [], grupos = new Map();
   S.proj.cabos.forEach((c, i) => {
     const r = S.res.cabos[c.tag] || {}; const st = statusCabo(c.tag);
     if (f && !(norm(c.tag).includes(f) || norm(c.aplicacao).includes(f) || (c.rota || []).some(x => norm(x).includes(f)) || norm(c.origem).includes(f) || norm(c.destino).includes(f))) return;
     if (S.filtroStC && (S.filtroStC === 'OK' ? st.st !== 'OK' : st.st === 'OK')) return;
     const b = k => `cabo|${i}|${k}`;
+    const [ordG, nomeG] = grupoCabo(c.aplicacao);
+    if (!grupos.has(nomeG)) grupos.set(nomeG, { ord: ordG, linhas: [] });
     const rotaTxt = (c.rota || []).map(x => `<span class="chip${(r.pendentes || []).includes(x) ? ' ruim' : ''}">${esc(x)}</span>`).join('') + (c.rota_pendente || []).map(x => `<span class="chip ruim" title="texto da rota original sem trecho">${esc(x)}</span>`).join('');
     lin.push(`<tr><td style="min-width:150px">${inp(b('tag'), c.tag)}</td><td style="min-width:95px">${inp(b('aplicacao'), c.aplicacao, { tipo: 'maius', lista: 'dl-aplic-cabo' })}</td>
       <td style="width:62px">${inp(b('n_cabos'), c.n_cabos, { tipo: 'num' })}</td><td style="width:62px">${inp(b('n_condutores'), c.n_condutores, { tipo: 'num' })}</td>
@@ -500,15 +687,19 @@ RENDER.cabos = () => {
       <td style="cursor:pointer;min-width:200px" data-acao="rota" data-tag="${esc(c.tag)}" title="clique para editar a rota">${rotaTxt || '<span class="muted">(definir rota)</span>'}</td>
       <td class="num">${fmt(r.comprimento_circuito, 1)}</td><td class="num">${fmt(r.d_externo, 1)}</td>
       <td title="${esc(st.txt)}">${chip(st.st)}</td><td><button class="perigo peq" data-acao="del-cabo" data-i="${i}">✕</button></td></tr>`);
+    grupos.get(nomeG).linhas.push(lin.pop());
+    lin.push(null);   // só conta a linha (o total do filtro)
   });
+  const corpos = [...grupos.entries()].sort((a, b) => a[1].ord - b[1].ord || COLADOR.compare(a[0], b[0]))
+    .map(([nome, g]) => `<tbody><tr class="grupo"><td colspan="15">${esc(nome)} <span>(${g.linhas.length})</span></td></tr>${g.linhas.join('')}</tbody>`);
   return `<div class="filtros"><input id="filtro-cabos" placeholder="Filtrar TAG, aplicação, trecho…" value="${esc(S.filtroC)}">
     <select id="filtro-st-cabos">${[['', 'Todos'], ['PEND', 'Com pendência'], ['OK', 'OK']].map(([v, r]) => `<option value="${v}"${S.filtroStC === v ? ' selected' : ''}>${r}</option>`).join('')}</select>
     <span class="muted">${lin.length} de ${S.proj.cabos.length}</span><span style="flex:1"></span>
     <a class="muted" href="/api/modelo_lista_cabos.xlsx">modelo de lista (.xlsx)</a>
     <button class="sec" data-acao="imp-lista">Importar lista</button><button data-acao="novo-cabo">+ Novo cabo</button></div>
-  <div data-rola="cabos"><table class="t"><thead><tr><th>TAG</th><th>Aplicação</th><th title="nº de cabos do circuito">Nº cabos</th><th title="nº de condutores (ou pares/ternas)">Nº cond.</th><th>Seção [mm²]</th><th title="Lado a lado: cada cabo ocupa 1 diâmetro na largura. Trifólio: 3 cabos de 1 condutor em triângulo, ocupam 2 diâmetros a cada 3.">Montagem</th><th title="tensão de isolamento; vazio = a da premissa (BT) ou a do item padrão">Tensão</th><th title="marca/referência do catálogo">Referência</th>
+  <div data-rola="cabos"><table class="t ord"><thead><tr><th>TAG</th><th>Aplicação</th><th title="nº de cabos do circuito">Nº cabos</th><th title="nº de condutores (ou pares/ternas)">Nº cond.</th><th>Seção [mm²]</th><th title="Lado a lado: cada cabo ocupa 1 diâmetro na largura. Trifólio: 3 cabos de 1 condutor em triângulo, ocupam 2 diâmetros a cada 3.">Montagem</th><th title="tensão de isolamento; vazio = a da premissa (BT) ou a do item padrão">Tensão</th><th title="marca/referência do catálogo">Referência</th>
     <th>Origem</th><th>Destino</th><th>Rota</th><th class="num">Compr. [m]</th><th class="num">Ø ext</th><th>Status</th><th></th></tr></thead>
-    <tbody>${lin.join('') || '<tr><td colspan="14" class="muted">Nenhum cabo.</td></tr>'}</tbody></table></div>`;
+    ${corpos.join('') || '<tbody><tr><td colspan="15" class="muted">Nenhum cabo.</td></tr></tbody>'}</table></div>`;
 };
 
 // editor de rota (modal)
@@ -650,13 +841,13 @@ RENDER.vinculos = () => {
     <td><button class="peq" data-acao="vincular" data-id="${esc(id)}" data-k="${k}">Vincular</button> <button class="sec peq" data-ir-trecho="${esc(id)}">abrir</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Todos os trechos têm elementos no IFC.</p>'}
   ${ausentes.length ? `<h3>Trechos que sumiram do IFC na última importação (${ausentes.length})</h3><p>${ausentes.map(t => `<span class="chip ruim" data-ir-trecho="${esc(t.id)}" style="cursor:pointer">${esc(t.id)}</span>`).join('')}</p>` : ''}
   <h3>Cabos com trecho não encontrado na rota (${cabosPend.length})</h3>
-  ${cabosPend.length ? `<table class="t"><thead><tr><th>Cabo</th><th>Itens não encontrados</th><th></th></tr></thead><tbody>${cabosPend.map(c => `<tr><td>${esc(c.tag)}</td>
+  ${cabosPend.length ? `<table class="t ord"><thead><tr><th>Cabo</th><th>Itens não encontrados</th><th></th></tr></thead><tbody>${cabosPend.map(c => `<tr><td>${esc(c.tag)}</td>
     <td>${S.res.cabos[c.tag].pendentes.map(x => `<span class="chip ruim">${esc(x)}</span>`).join('')}</td><td><button class="sec peq" data-acao="rota" data-tag="${esc(c.tag)}">editar rota</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum.</p>'}
   <h3>Cabos sem formação no catálogo (${cabosErro.length})</h3>
-  ${cabosErro.length ? `<table class="t"><thead><tr><th>Cabo</th><th>Chave procurada</th><th>Erro</th><th></th></tr></thead><tbody>${cabosErro.map(c => `<tr><td>${esc(c.tag)}</td><td>${esc(S.res.cabos[c.tag].chave)}</td>
+  ${cabosErro.length ? `<table class="t ord"><thead><tr><th>Cabo</th><th>Chave procurada</th><th>Erro</th><th></th></tr></thead><tbody>${cabosErro.map(c => `<tr><td>${esc(c.tag)}</td><td>${esc(S.res.cabos[c.tag].chave)}</td>
     <td class="aviso-linha">${esc(S.res.cabos[c.tag].erro)}</td><td>${S.res.cabos[c.tag].chave ? `<button class="sec peq" data-acao="cat-add" data-cod="${esc(S.res.cabos[c.tag].chave)}">criar no catálogo</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum.</p>'}
   <h3>Conflitos de segregação (${cabosSeg.length})</h3>
-  ${cabosSeg.length ? `<table class="t"><thead><tr><th>Cabo</th><th>Aplicação</th><th>Trechos incompatíveis</th><th></th></tr></thead><tbody>${cabosSeg.map(c => `<tr><td>${esc(c.tag)}</td><td>${esc(c.aplicacao)}</td>
+  ${cabosSeg.length ? `<table class="t ord"><thead><tr><th>Cabo</th><th>Aplicação</th><th>Trechos incompatíveis</th><th></th></tr></thead><tbody>${cabosSeg.map(c => `<tr><td>${esc(c.tag)}</td><td>${esc(c.aplicacao)}</td>
     <td>${S.res.cabos[c.tag].segregacao.map(x => `<span class="chip ruim">${esc(x)} (${esc(S.res.unidades[x]?.aplicacao)})</span>`).join('')}</td><td><button class="sec peq" data-acao="rota" data-tag="${esc(c.tag)}">editar rota</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum.</p>'}`;
 };
 
@@ -670,10 +861,14 @@ RENDER.premissas = () => {
         [['', 'Não definida (escolher por cabo)'], ...tensoesBT().map(t => [t, t])])}
       <label title="Vale para os cabos sem referência escolhida na aba Cabos">Cabos sem referência escolhida</label>${sel('prem|catalogo_preferido', p.catalogo_preferido || 'fabricante',
         [['fabricante', 'Catálogo de fabricante (ex.: Prysmian)'], ['planilha', 'Valores das planilhas antigas (legado)']])}
+      <label title="O que se soma à carga atual na verificação de carga com reserva">Carga com reserva em leitos</label>${sel('prem|carga_reserva', p.carga_reserva || 'exigida',
+        [['cabos', 'Reserva cheia de cabos iguais aos do trecho (N-1997 9.1.3)'], ['exigida', 'Soma só a reserva exigida da carga admissível (ex.: 20 %)'], ['livre', 'Soma toda a largura livre (planilhas antigas)']])}
+      <label title="Em leitos divididos por septo (ex.: C/I)">Carga em leitos com septo</label>${sel('prem|carga_septo', p.carga_septo || 'leito',
+        [['leito', 'Leito inteiro: peso próprio + cabos dos dois lados'], ['separado', 'Cada lado com o peso do leito inteiro (planilhas antigas)']])}
       <label>Reserva em leitos [%]</label>${inp('prem|reserva_leito', p.reserva_leito, { tipo: 'pct' })}
       <label>Nº de camadas admitido</label>${inp('prem|camadas', p.camadas, { tipo: 'num' })}
-      <label>Carga admissível [kg/m por 100 mm]</label>${inp('prem|kg_m_100mm', p.kg_m_100mm, { tipo: 'num' })}
-      <label>Volume combustível máx. [dm³/m]</label>${inp('prem|vol_comb_max', p.vol_comb_max, { tipo: 'num' })}
+      <label title="Carga de trabalho segura do fabricante (ensaio NBR IEC 61537) para o vão entre suportes do projeto; a N-1997 9.2.5.3 limita o vão a 3 m">Carga admissível [kg/m por 100 mm]</label>${inp('prem|kg_m_100mm', p.kg_m_100mm, { tipo: 'num' })}
+      <label title="ABNT NBR 5410, 6.2.11.3.5: com várias camadas, até 3,5 dm³/m (cabos BF) ou 7 dm³/m (AF ou AF/R)">Volume combustível máx. [dm³/m]</label>${inp('prem|vol_comb_max', p.vol_comb_max, { tipo: 'num' })}
       <label>Reserva em eletrodutos [%]</label>${inp('prem|reserva_eletroduto', p.reserva_eletroduto, { tipo: 'pct' })}
       <label>Peso próprio padrão do leito [kg/m]</label>${inp('prem|carga_propria_padrao', p.carga_propria_padrao, { tipo: 'num' })}
     </div>
@@ -753,13 +948,14 @@ RENDER.catalogo = () => {
     <span class="muted">${n} de ${S.proj.catalogo.length} itens${n > lin.length ? ' — mostrando 300, use os filtros' : ''}</span><span style="flex:1"></span>
     <button class="sec" data-acao="cat-pdf">Importar catálogo de fabricante (PDF)</button>
     <button class="sec" data-acao="cat-trazer">Trazer itens do catálogo padrão</button>
+    ${S.proj.catalogo.some(it => !it.marca) ? '<button class="perigo" data-acao="cat-sem-legado">Remover itens da planilha (legado)</button>' : ''}
     <button data-acao="cat-add">+ Item</button></div>
     ${faltando.length ? `<p class="aviso-linha">Formações usadas por cabos e ausentes do catálogo: ${faltando.map(k => `<a class="chip ruim" data-acao="cat-add" data-cod="${esc(k)}" style="cursor:pointer">+ ${esc(k)}</a>`).join('')}</p>` : ''}
     <p class="muted">Código = APLICAÇÃO-1xNºCONDUTORESxSEÇÃO, com a seção em mm² (ex.: CT-1x4x2,5 = 4 × 2,5 mm²; INST(P)-1x1x1,5 = 1 par × 1,5 mm²). Diâmetros em mm, peso em kg/km, resistência em Ω/km a 20 °C.
     Pode haver várias marcas/referências com o mesmo código: o cabo usa a referência escolhida na aba Cabos; sem escolha, a marcada como <b>padrão</b>;
     sem padrão, a de fabricante de maior tensão de isolamento (ex.: 0,6/1 kV antes de 450/750 V). A da planilha (legado) só entra quando nenhum fabricante tem a formação,
     ou se em Premissas a opção "Cabos sem referência escolhida" estiver em "planilhas antigas".</p>
-    <div data-rola="cat" style="overflow:auto"><table class="t"><thead><tr><th>Código</th><th title="nº de condutores (ou pares/ternas) × seção">Formação</th><th>Marca</th><th>Referência</th><th>Tensão</th><th>Isolação</th><th>Cobertura</th>
+    <div data-rola="cat" style="overflow:auto"><table class="t ord"><thead><tr><th>Código</th><th title="nº de condutores (ou pares/ternas) × seção">Formação</th><th>Marca</th><th>Referência</th><th>Tensão</th><th>Isolação</th><th>Cobertura</th>
     <th>Ø cond. [mm]</th><th>Esp. isol. [mm]</th><th>Ø ext. [mm]</th><th>Peso [kg/km]</th><th>R 20°C [Ω/km]</th><th>Padrão</th><th>Fonte</th><th></th><th></th></tr></thead>
     <tbody>${lin.join('')}</tbody></table></div>
     <input type="file" id="arq-catpdf" accept=".pdf" multiple hidden>`;
@@ -877,16 +1073,48 @@ async function importarCatalogoPdf(arqs) {
     (filtre pela referência). Para um cabo usar estes dados, escolha a referência na aba Cabos ou marque a referência como padrão.</p>
     <button data-acao="fechar-modal">OK</button>`);
 }
-async function importarLista(arq) {
-  const d = await enviarArquivo('lista_cabos', arq);
+async function importarLista(arq, secoes) {
+  if (secoes === undefined) {
+    // lista com seções (ex.: "3- Cabos de Controle e Instrumentação"): escolher quais importar
+    const fd = new FormData(); fd.append('arquivo', arq); fd.append('previa', '1');
+    const pv = await api('POST', `/api/projetos/${S.pid}/lista_cabos`, fd, true);
+    if ((pv.secoes || []).filter(s => s.nome).length > 1) {
+      S.listaPendente = { arq, secoes: pv.secoes };
+      modal(`<h2>Importar lista de cabos</h2><p>${esc(arq.name)}: ${pv.cabos} cabos em ${pv.secoes.length} seções. Marque as que entram no projeto:</p>
+        <div class="lista-secoes">${pv.secoes.map((s, i) => `<label><input type="checkbox" class="sec-lista" data-i="${i}" checked>
+          ${esc(s.nome || 'Sem seção')} <span class="muted">(${s.cabos})</span></label>`).join('')}</div>
+        <p class="muted">Colunas reconhecidas: ${(pv.colunas || []).map(esc).join(', ')}</p>
+        <div style="display:flex;gap:6px"><button data-acao="lista-ok">Importar</button><button class="sec" data-acao="fechar-modal">Cancelar</button></div>`);
+      return;
+    }
+  }
+  const d = await enviarArquivo('lista_cabos', arq, secoes ? { secoes: JSON.stringify(secoes) } : {});
   const r = d.relatorio_lista;
-  modal(`<h2>Lista de cabos importada</h2><p>${esc(arq.name)}: ${r.novos} novos, ${r.atualizados} atualizados, ${r.ignorados} linhas ignoradas.</p>
-    <p class="muted">Colunas reconhecidas: ${(r.colunas || []).map(esc).join(', ')}</p><button data-acao="fechar-modal">OK</button>`);
+  modal(`<h2>Lista de cabos importada</h2><p>${esc(arq.name)}: ${r.novos} novos, ${r.atualizados} atualizados, ${r.ignorados} linhas ignoradas${r.fora_das_secoes ? `, ${r.fora_das_secoes} de seções não marcadas` : ''}.</p>
+    ${listaHtml('Sem formação na lista (fica com erro até completar)', r.sem_formacao, 30)}
+    ${listaHtml('Formação não reconhecida', r.formacao_nao_reconhecida, 30)}
+    ${listaHtml('Sem aplicação definida', r.sem_aplicacao, 30)}
+    <p class="muted">Colunas reconhecidas: ${(r.colunas || []).map(esc).join(', ')}. Aplicação, nº de cabos/condutores e montagem saem da formação
+    (ex.: 1x4C, 1x1P, 3x1C, 2x(3x1C)) e da isolação (ex.: PVC 500V, HEPR 0,6/1kV). Confira na aba Cabos.</p><button data-acao="fechar-modal">OK</button>`);
 }
 
 // ---------------------------------------------------------------- ações (cliques)
 const ACOES = {
   'novo': novoProjeto,
+  'assist-criar': assistCriar,
+  'assist-prox': () => { S.assist.passo = Math.min(S.assist.passo + 1, PASSOS_ASSIST.length - 1); S.assist.listaPrevia = null; renderAssist(); },
+  'assist-volta': () => { S.assist.passo = Math.max(S.assist.passo - 1, 1); S.assist.listaPrevia = null; renderAssist(); },
+  'assist-ifc': () => $('#assist-arq-ifc').click(),
+  'assist-lista': () => $('#assist-arq-lista').click(),
+  'assist-lista-cancela': () => { S.assist.listaPrevia = null; renderAssist(); },
+  'assist-lista-ok': () => {
+    const pv = S.assist.listaPrevia;
+    const marcadas = $$('.sec-assist').filter(x => x.checked).map(x => pv.secoes[+x.dataset.i].nome);
+    if (!marcadas.length) return aviso('Marque ao menos uma seção.', true);
+    return assistImportarLista(pv.arq, marcadas);
+  },
+  'assist-ir': el => { S.assist = null; fecharModal(); S.aba = el.dataset.aba; render(); },
+  'assist-fim': () => { S.assist = null; fecharModal(); S.aba = 'painel'; render(); },
   'fechar-modal': fecharModal,
   'ir-aba': el => { fecharModal(); S.aba = el.dataset.aba; render(); },
   'imp-ifc': () => { S.substituirIfc = null; $('#arq-ifc').click(); },
@@ -902,6 +1130,13 @@ const ACOES = {
   },
   'imp-planilha': () => $('#arq-planilha').click(),
   'imp-lista': () => $('#arq-lista').click(),
+  'lista-ok': async () => {
+    const pl = S.listaPendente; if (!pl) return;
+    const marcadas = [...document.querySelectorAll('.sec-lista')].filter(c => c.checked).map(c => pl.secoes[+c.dataset.i].nome);
+    if (!marcadas.length) { aviso('Marque ao menos uma seção.', true); return; }
+    fecharModal(); S.listaPendente = null;
+    await importarLista(pl.arq, marcadas);
+  },
   'novo-trecho': () => {
     const id = (prompt('Nome (TAG) do trecho, ex.: LT F-101(600):') || '').trim(); if (!id) return;
     if (S.proj.trechos.some(t => norm(t.id) === norm(id))) return aviso('Já existe um trecho com esse nome.', true);
@@ -1083,6 +1318,13 @@ ${usado} cabos usam esse tipo; eles continuam, mas deixam de ser checados na seg
     aviso(`Catálogo padrão: ${d.relatorio_catalogo.novos} itens novos, ${d.relatorio_catalogo.atualizados} atualizados.`);
   },
   'cat-del': el => { S.proj.catalogo.splice(+el.dataset.i, 1); salvar(); render(); },
+  'cat-sem-legado': () => {
+    const leg = S.proj.catalogo.filter(it => !it.marca);
+    if (!confirm(`Remover os ${leg.length} itens da planilha (legado) do catálogo deste projeto?\n\nCabos cuja formação só existe no legado (ex.: instrumentação) ficam com erro até o item ser importado ou criado.`)) return;
+    S.proj.catalogo = S.proj.catalogo.filter(it => it.marca);
+    if (S.filtroRef === 'Planilha (legado)') S.filtroRef = '';
+    salvar(); render();
+  },
   'usar-tag': el => {
     const pf = JSON.parse(S.perfilEd ?? JSON.stringify(S.proj.ifc.perfil));
     pf.campos.tag = [el.dataset.campo, ...pf.campos.tag.filter(x => x !== el.dataset.campo)];
@@ -1108,15 +1350,15 @@ function novoCabo(tag) {
 }
 
 // ---------------------------------------------------------------- cadastro de cabo guiado: tipo → tensão → formação, filtrando o catálogo
-const NOMES_TIPO = { F: 'Força', C: 'Controle', I: 'Instrumentação' };
+const NOMES_TIPO = { F: 'Força', C: 'Controle', I: 'Instrumentação', R: 'Rede' };
 const ORDEM_CAD = ['fam', 'tens', 'vari', 'n', 's'];
-// tipos criados pelo usuário (premissas.tipos_cabo): { codigo: 'FO', nome: 'Fibra óptica', familia: 'INST' | 'CONTROLE' | 'FORCA' | '' }
-const FAM_SEG = [['INST', 'Instrumentação'], ['CONTROLE', 'Controle'], ['FORCA', 'Força'], ['', 'Nenhuma (passa em qualquer leito)']];
+// tipos criados pelo usuário (premissas.tipos_cabo): { codigo: 'FO', nome: 'Fibra óptica', familia: 'INST' | 'CONTROLE' | 'FORCA' | 'REDE' | '' }
+const FAM_SEG = [['INST', 'Instrumentação'], ['CONTROLE', 'Controle'], ['FORCA', 'Força'], ['REDE', 'Rede'], ['', 'Nenhuma (passa em qualquer leito)']];
 const tiposCabo = () => S.proj.premissas.tipos_cabo || [];
 const nomeTipo = v => NOMES_TIPO[v] || tiposCabo().find(t => 'X:' + t.codigo === v)?.nome || String(v).replace(/^X:/, '');
-const ordemTipo = v => { const i = 'FCI'.indexOf(v); return i < 0 ? 3 : i; };
+const ordemTipo = v => { const i = 'FCIR'.indexOf(v); return i < 0 ? 4 : i; };
 const numBr = v => String(v).replace('.', ',');
-const VARIANTES = { F: ['Cobre', 'Alumínio'], C: ['Sem blindagem', 'Blindado'], I: ['Pares', 'Ternas'] };
+const VARIANTES = { F: ['Cobre', 'Alumínio'], C: ['Sem blindagem', 'Blindado'], I: ['Pares', 'Ternas'], R: ['UTP'] };
 // lê do código do catálogo o tipo, a tensão e a formação ("MT8,7/15-1X3x120", "CTBL-1x4x2,5"…)
 function infoItem(it) {
   const m = /^(.*)-\d+[xX](\d+)[xX]([\d.,]+)$/.exec(String(it.codigo || '').trim());
@@ -1129,6 +1371,7 @@ function infoItem(it) {
   } else if (pre === 'BT') { fam = 'F'; vari = 'Cobre'; }
   else if (pre.startsWith('CT')) { fam = 'C'; vari = pre === 'CTBL' ? 'Blindado' : 'Sem blindagem'; }
   else if (pre.startsWith('INST')) { fam = 'I'; vari = pre.includes('(T)') ? 'Ternas' : 'Pares'; }
+  else if (pre === 'UTP') { fam = 'R'; vari = 'UTP'; }
   else { const tp = tiposCabo().find(t => String(t.codigo).toUpperCase() === pre); if (!tp) return null; fam = 'X:' + tp.codigo; }
   if (!tens) tens = it.tensao_isolamento ? String(it.tensao_isolamento).trim().replace(/\s*(k?V)$/i, ' $1')
     : it.marca || fam.startsWith('X:') ? 'Não informada' : 'Não informada (planilha)';
@@ -1157,7 +1400,7 @@ function formTipo(c) {
       <label>Segregação<select id="nt-familia">${FAM_SEG.map(([v, r]) => `<option value="${v}"${t.familia === v ? ' selected' : ''}>${r}</option>`).join('')}</select></label>
     </div>
     <p class="muted">O código vai no começo do código do catálogo (ex.: FO-1x12x0,5) e na coluna Aplicação do cabo.
-    A segregação diz em que leitos ele pode passar: Instrumentação passa em leitos I e C/I, Controle em C e C/I, Força em F/BT/MT.</p>
+    A segregação diz em que leitos ele pode passar: Instrumentação passa em leitos I e C/I, Controle em C e C/I, Força em F/BT/MT, Rede só em leitos e eletrodutos R (rede).</p>
     <div class="cad-pe"><span style="flex:1"></span><button class="sec" data-acao="cad-form-fechar">Cancelar</button><button data-acao="cad-tipo-ok">Criar tipo</button></div></div>`;
 }
 function prefixoNovo(fam, nv) {
@@ -1168,6 +1411,7 @@ function prefixoNovo(fam, nv) {
   }
   if (fam === 'C') return nv.vari === 'Blindado' ? 'CTBL' : 'CT';
   if (fam === 'I') return nv.vari === 'Ternas' ? 'INST(T)' : 'INST(P)';
+  if (fam === 'R') return 'UTP';
   return String(fam || '').replace(/^X:/, '');
 }
 function codigoNovo(c) {
@@ -1267,6 +1511,8 @@ function renderCad(foco) {
 }
 
 document.addEventListener('click', async e => {
+  const thOrd = e.target.closest('#conteudo table.ord thead th.ordenavel');
+  if (thOrd) { clicarCabecalho(thOrd); return; }
   const ir = e.target.closest('[data-ir-trecho]');
   if (ir) { S.aba = 'trechos'; S.selTrecho = ir.dataset.irTrecho; S.filtroT = ''; S.filtroStT = ''; fecharModal(); render(); return; }
   const aba = e.target.closest('#abas a');
@@ -1282,7 +1528,7 @@ document.addEventListener('click', async e => {
   else if (!e.target.closest('.menu')) fecharMenus();
   const a = e.target.closest('[data-acao]');
   if (a && ACOES[a.dataset.acao]) {
-    if (!S.proj && a.dataset.acao !== 'novo' && a.dataset.acao !== 'fechar-modal') return aviso('Crie ou abra um projeto primeiro.', true);
+    if (!S.proj && !['novo', 'fechar-modal', 'assist-criar'].includes(a.dataset.acao)) return aviso('Crie ou abra um projeto primeiro.', true);
     try { await ACOES[a.dataset.acao](a); } catch (err) { $('#aviso').hidden = true; aviso(err.message, true, 8000); console.error(err); }
   }
 });
@@ -1319,6 +1565,17 @@ document.addEventListener('change', e => {
   if (id === 'modo3d') { S.modo3d = e.target.value; RENDER.modelo(); }
   if (id === 'ctx3d') { S.contexto3d = e.target.checked; RENDER.modelo(); }
   if (id === 'sel-projeto') abrirProjeto(e.target.value).catch(err => aviso(err.message, true));
+  if (id === 'assist-arq-ifc' && e.target.files.length) {
+    const fs = [...e.target.files]; e.target.value = '';
+    enviarArquivo('ifc', fs).then(d => { S.assist.ifc = d.relatorio_ifc; renderAssist(); })
+      .catch(err => { $('#aviso').hidden = true; aviso(err.message, true, 10000); });
+    return;
+  }
+  if (id === 'assist-arq-lista' && e.target.files[0]) {
+    const f = e.target.files[0]; e.target.value = '';
+    assistImportarLista(f).catch(err => { $('#aviso').hidden = true; aviso(err.message, true, 10000); });
+    return;
+  }
   if (id === 'arq-ifc' && e.target.files.length) {
     if (!S.proj) { aviso('Crie ou abra um projeto primeiro.', true); e.target.value = ''; return; }
     const fs = [...e.target.files], sub = S.substituirIfc; e.target.value = ''; S.substituirIfc = null;
@@ -1345,6 +1602,24 @@ $('#bt-ifc').onclick = () => ACOES['imp-ifc']();
 $('#bt-planilha').onclick = () => ACOES['imp-planilha']();
 $('#bt-lista').onclick = () => ACOES['imp-lista']();
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') fecharModal(); });
+
+// corte do leito: ao passar o mouse num cabo, mostra a dica e destaca todos os círculos do mesmo TAG
+function dicaCorte(e) {
+  let dica = $('#dica-corte');
+  const cb = e.target.closest?.('svg.corte circle.cb');
+  document.querySelectorAll('svg.corte.foco').forEach(s => { if (!cb || s !== cb.ownerSVGElement) s.classList.remove('foco'); });
+  document.querySelectorAll('svg.corte circle.cb.ativo').forEach(c => { if (!cb || c.dataset.tag !== cb.dataset.tag) c.classList.remove('ativo'); });
+  if (!cb) { if (dica) dica.hidden = true; return; }
+  if (!dica) { dica = document.createElement('div'); dica.id = 'dica-corte'; document.body.appendChild(dica); }
+  const svg = cb.ownerSVGElement;
+  svg.classList.add('foco');
+  svg.querySelectorAll('circle.cb').forEach(c => c.classList.toggle('ativo', c.dataset.tag === cb.dataset.tag));
+  dica.innerHTML = `<b>${esc(cb.dataset.tag)}</b><span>${esc(cb.dataset.dica)}</span>`;
+  dica.hidden = false;
+  const x = Math.min(e.clientX + 14, innerWidth - dica.offsetWidth - 8), y = e.clientY + 16 + dica.offsetHeight > innerHeight ? e.clientY - dica.offsetHeight - 10 : e.clientY + 16;
+  dica.style.left = x + 'px'; dica.style.top = y + 'px';
+}
+document.addEventListener('mousemove', dicaCorte);
 window.addEventListener('beforeunload', e => { if (tSalvar || salvando) { enviar(); e.preventDefault(); } });
 
 // listas de autocompletar globais

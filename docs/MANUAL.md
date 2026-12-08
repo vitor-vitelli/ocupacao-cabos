@@ -15,13 +15,25 @@ Deixe a janela preta aberta enquanto usa o app. Os projetos ficam em `projetos/<
 
 O visualizador 3D baixa a biblioteca three.js da internet na primeira vez. Sem internet, o resto do app funciona e só o 3D fica indisponível.
 
+## Criar um projeto
+
+O botão **+ Novo projeto** abre um assistente em 5 passos:
+
+1. **Projeto**: nome (obrigatório), nº do documento, revisão, cliente, unidade/área e responsável. Ao avançar, o projeto é criado.
+2. **Premissas**: modo de cálculo, tensão dos cabos de BT, reservas, camadas, carga admissível, peso próprio do leito e as regras de carga. Já vêm com o padrão.
+3. **Modelo IFC**: escolha um ou mais arquivos IFC (dá para pular e importar depois).
+4. **Lista de cabos**: escolha a planilha; se ela tem seções, marque as que entram (dá para pular).
+5. **Conferência**: trechos, trechos reprovados, cabos sem item no catálogo, sem rota, com trecho da rota não encontrado e conflitos de segregação. O botão *ver* abre a aba onde se resolve cada um.
+
+Pode fechar o assistente em qualquer passo depois do 1º: o que já foi feito fica gravado no projeto.
+
 ## Dois jeitos de trabalhar
 
 **A. Modelo primeiro (recomendado quando já existe IFC)**
 
 1. Importe o IFC (menu **Importar** no topo). Cada TAG de segmento vira um trecho, com largura, comprimento real e conexões.
    Se o projeto vem em vários arquivos (um IFC por CW, por exemplo), selecione todos de uma vez; veja *Vários arquivos IFC* abaixo.
-2. Cadastre os cabos. Você pode importar a lista de cabos (modelo `.xlsx` disponível no app), importar uma planilha antiga `.xlsm` ou digitar na aba **Cabos**.
+2. Cadastre os cabos. Você pode importar a lista de cabos (modelo `.xlsx` disponível no app, ou a lista DE-PARA do projeto), importar uma planilha antiga `.xlsm` ou digitar na aba **Cabos**. Veja *Lista de cabos* abaixo.
 3. Monte as rotas na janela de rota de cada cabo, de um destes jeitos:
    - colar a lista de trechos;
    - adicionar um por um;
@@ -38,12 +50,22 @@ O visualizador 3D baixa a biblioteca three.js da internet na primeira vez. Sem i
 Ao importar uma planilha antiga num projeto que já tem os trechos (vindos do IFC), os ajustes da planilha por trecho (nº de camadas, reserva, carga, volume) passam para o trecho ou compartimento do modelo, sem apagar o que já foi definido no projeto.
    As rotas passam a apontar para o trecho do modelo, e o nome antigo vira apelido.
 
+**Lista de cabos.** O app lê `.xlsx`, `.xlsm` e `.csv`, procurando em todas as abas a que tem uma coluna de TAG.
+- Também lê listas DE-PARA de projeto (ex.: 151-LST-00637): cabeçalho em mais de uma linha, colunas *Formação/Tipo*, *Nº Cond.*, *Seção*, *Comprimento*, *Área*, *DE*, *PARA* e *TRECHO*.
+- Se a lista é dividida em seções (ex.: "3- Cabos de Controle e Instrumentação", "4- Cabos de Força"), o app mostra as seções e você marca as que entram no projeto.
+- A formação define nº de cabos, nº de condutores e montagem: `1x4C` = 1 cabo de 4 condutores; `1x1P` / `1x1T` = 1 par / 1 terna (instrumentação); `3x1C` = 3 singelos em trifólio; `2x(3x1C)` = 6 singelos em trifólio; `4x1C` = 4 singelos lado a lado.
+- A isolação define aplicação e tensão: `HEPR 0,6/1kV` → BT 0,6/1 kV; `PVC 0,75kV` → BT 450/750 V; `EPR 8,7/15kV` → MT8,7/15; `PVC 500V` com condutores → CT 500 V; pares e ternas → INST(P) / INST(T).
+- Cabo de rede: isolação com `UTP` (ex.: "CABO UTP") → aplicação UTP; `4P` = 4 pares; seção em AWG é convertida (`23 AWG` = 0,26 mm²). Fica `UTP-1x4x0,26`.
+- Seção com blindagem (`1,0+SH`) entra como 1,0 mm². Comprimento, área, sinal e isolação da lista ficam na observação do cabo.
+- Cabos sem formação na lista (ex.: "Cabo fornecido pelo fabricante") entram com erro até a formação ser completada; o app lista quais são.
+- Na rota, a lista pode citar o trecho sem a largura ou o diâmetro: `LT C/I-2-024` acha `LT C/I-2-024(600)` e `EI-2-031` acha `EI-2-031-Ø3/4"`. Se a mesma TAG existe com mais de uma largura no modelo (ex.: `LTF-2-002(200)` e `LTF-2-002(600)`), o cabo passa por todas.
+
 ## Abas
 
 | Aba | Para que serve |
 |---|---|
 | Painel | Faixa de unidades (OK / reprovadas / sem cabos), lista de problemas dos cabos, unidades reprovadas, avisos da leitura do IFC, histórico |
-| Trechos | Lista com ocupação e status. A ocupação aparece como o perfil em U da bandeja: o preenchimento é a ocupação calculada e o tracejado é o limite com reserva (100 % − reserva). A cor da régua mostra só a verificação de ocupação; a etiqueta de status ao lado mostra o resultado geral (carga, volume etc.). O detalhe mostra os dados editáveis, as sobreposições de premissa, os compartimentos, as verificações (ocupação, reserva, carga, volume combustível), o corte ilustrativo em escala (cabos arrumados em camadas na largura do leito, maiores embaixo, cada um no ponto mais baixo onde cabe; camadas além das admitidas ficam com contorno vermelho; cores por família) e os cabos do trecho (adicionar/remover) |
+| Trechos | Lista com ocupação e status. A ocupação aparece como o perfil em U da bandeja: o preenchimento é a ocupação calculada e o tracejado é o limite com reserva (100 % − reserva). A cor da régua mostra só a verificação de ocupação; a etiqueta de status ao lado mostra o resultado geral (carga, volume etc.). O detalhe mostra os dados editáveis, as sobreposições de premissa, os compartimentos, as verificações (ocupação, reserva, carga, volume combustível), o corte ilustrativo em escala (cabos arrumados em camadas na largura do leito, maiores embaixo, cada um no ponto mais baixo onde cabe; camadas além das admitidas ficam com contorno vermelho; cores por família; passe o mouse num cabo para ver TAG, aplicação, formação, Ø externo e camada, e os outros cabos esmaecem para destacar todos os círculos daquele TAG) e os cabos do trecho (adicionar/remover) |
 | Cabos | Tabela editável (TAG, aplicação, nº cabos, nº condutores, seção, montagem, origem, destino). Clique na rota para editá-la. **+ Novo cabo** abre o cadastro guiado: escolha o tipo (força, controle, instrumentação), a tensão, o nº de condutores e a seção — cada escolha filtra o catálogo — ou digite o Ø externo para achar os cabos de diâmetro parecido; depois clique no cabo da lista. Se o cabo não existir, **+ Outro tipo** cria um tipo novo (ex.: fibra óptica, com a sua segregação) e **+ outra** / **+ Cabo que não está no catálogo** cadastra no catálogo do projeto um cabo com outra tensão, formação ou seção (Ø externo e peso são obrigatórios). Os tipos criados ficam listados em **Premissas**. Montagem: *lado a lado* (cada cabo ocupa 1 diâmetro na largura) ou *trifólio* (3 cabos de 1 condutor em triângulo, 2 diâmetros a cada 3) |
 | Modelo 3D | Cores por status, ocupação ou aplicação. Clique num elemento para ver o trecho. Destaque um trecho ou a rota de um cabo |
 | Vínculos e pendências | Ligar trechos sem IFC ao modelo; cabos com trecho inexistente na rota; formações fora do catálogo; conflitos de segregação |
@@ -74,9 +96,9 @@ O leitor não depende deste IFC específico.
   - `*.Propriedade` (qualquer pset);
   - `@Name`, `@TypeName`, `@ObjectType`.
 - **agrupamento**: como formar o nome do trecho. O padrão é `{tag}({largura})` para leitos e `{tag}` para eletrodutos.
-- **largura_na_tag**: quando a TAG já traz a largura e ela bate com a modelada, o nome é a própria TAG, sem repetir a largura.
+- **largura_na_tag**: quando a TAG já traz a largura, o nome é a própria TAG e a largura é a da TAG.
   `LTF-3-001(200)` fica `LTF-3-001(200)`. Em leito C/I, `LT C/I-3-005(100/100)` vira `LT C/I-3-005(200)`, com C = 100 e I = 100 (a TAG manda na divisão).
-  Se a largura modelada não bate com a da TAG, vale o agrupamento normal e o nome mostra as duas (ex.: `LT C/I-3-003(100/100)(100)`), para conferir o modelo.
+  Peças com largura medida diferente da TAG (comum em peças curtas, em que comprimento e largura se confundem) entram no mesmo trecho; o diagnóstico do IFC lista esses trechos, para conferir se a TAG está certa.
 - **regras_aplicacao**: expressões regulares sobre "TAG + sistema + nome do tipo" que definem a aplicação (MT, BT, CT, INST, C/I…).
   Também definem os compartimentos. Exemplo: `C/I` → compartimento C (CT, 50 %) e I (INST, 50 %).
 - **tolerancia_portas_mm / tolerancia_geometria_mm**: distância máxima para considerar dois elementos ligados.
@@ -99,9 +121,10 @@ Trechos que sumiram do modelo ficam marcados como **ausentes**.
 
 ## Catálogo de cabos
 
-O catálogo padrão tem 719 itens:
-- **478 das planilhas P24082** (sem marca, aparecem como "Planilha (legado)");
-- **241 da Prysmian**, lidos das folhas de dados em PDF.
+O catálogo padrão tem **2.560 itens de fabricante** (744 Prysmian e 1.816 Poliron), lidos das folhas de dados em PDF
+da pasta `Catalogos` (nome dos arquivos: `<MARCA> - <REFERÊNCIA>.pdf`; a marca sai do começo do nome do arquivo). Os itens das planilhas P24082 (legado) foram retirados do
+catálogo padrão e dos projetos de exemplo. Num projeto que ainda tenha esses itens, use na aba Catálogo
+**Remover itens da planilha (legado)** (o botão só aparece quando há itens assim).
 
 | Referência Prysmian | Tensão | Aplicação no app | Cabos |
 |---|---|---|---|
@@ -111,13 +134,53 @@ O catálogo padrão tem 719 itens:
 | Cordplast | 300/500 V | BT | 24 |
 | Sintenax CTL Flex | 500 V | CT | 64 |
 | Sintenax CTL BFC Flex (blindado) | 500 V | CTBL | 62 |
+| Epro Compact 105 (EPR 105 °C), cobre | 3,6/6 a 20/35 kV | MT… | 134 |
+| Epro Compact 105 (EPR 105 °C), alumínio | 3,6/6 a 20/35 kV | MTAL… | 78 |
+| Eprotenax 90 (EPR 90 °C), cobre | 3,6/6 a 20/35 kV | MT… | 69 |
+| Afumex Compact 90 (sem halogênio), cobre | 3,6/6 a 20/35 kV | MT… | 76 |
+| Voltalene 90 (XLPE), cobre | 3,6/6 a 20/35 kV | MT… | 73 |
+| Voltalene 90 (XLPE), alumínio | 3,6/6 a 20/35 kV | MTAL… | 72 |
+| CAT.6A U/UTP (rede, 4 pares 23 AWG, LSZH) | – | UTP | 1 |
+
+**Poliron Machcontrol XL (cabo de controle, XLPE/PVC, classe 5).** 500 V de 0,5 a 1 mm² e 1000 V de 1,5 a 10 mm²,
+de 2 a 61 condutores (37 em 10 mm²). Cada formação vira 4 referências:
+
+| Referência | Construção | Aplicação no app |
+|---|---|---|
+| Machcontrol XL CM | sem blindagem | CT |
+| Machcontrol XL CA | blindagem de alumínio + dreno (mesmos Ø e peso do CM) | CTBL |
+| Machcontrol XL CM E | blindagem fita de cobre (a trança, B, usa a mesma tabela) | CTBL |
+| Machcontrol XL CM C | armado, trança de aço (a fita de aço, D, usa a mesma tabela) | CT |
+
+A folha não traz o Ø do condutor: o app usa o Ø equivalente da seção (√(4·S/π)), o que deixa o volume de material
+combustível um pouco maior (a favor da segurança). O Ø externo é o nominal, sem a tolerância (ex.: 6,8 ± 1,2 mm → 6,8).
+Num cabo sem referência escolhida, os itens Prysmian continuam na frente (vêm antes no catálogo); a Poliron entra
+nas formações que a Prysmian não tem (ex.: CT 4×0,75, 6×6, 15×6) ou quando escolhida na coluna Referência.
+
+**Poliron HM (cabo de instrumentação, PVC/E 105 °C, classe 2, 300 V).** 1 par (INST(P)) ou 1 terna (INST(T)) de
+0,5 a 2,5 mm², sem blindagem, 10 itens (`INST(P)-1x1x0,5` … `INST(T)-1x1x2,5`). A folha traz a tabela como desenho, sem
+texto, então os valores foram transcritos em `ferramentas/importar_poliron_hm.py` (rode o script para recolocá-los no
+catálogo padrão). Como na Machcontrol, o Ø do condutor é o equivalente da seção. Cabos de instrumentação com vários
+pares ou ternas continuam sem item de fabricante.
+
+**UTP (cabo de rede).** Código `UTP-1x4x0,26` (4 pares × 23 AWG = 0,26 mm²), Ø 8,2 mm, 60 kg/km. Na segregação é da família
+**Rede**: só passa em leitos e eletrodutos de rede (aplicação **R**), como pede a N-1997 9.6.9 (redes de automação em
+bandejamento próprio). Em leito C/I, I, C ou de força, aparece como conflito de segregação. No cadastro guiado, fica em
+**Rede → UTP**. Na leitura do IFC, trechos com REDE, LT-R ou UTP no nome viram aplicação R.
+
+Média tensão: uma folha por classe (6, 10, 15, 20, 25 e 35 kV, que viram 3,6/6, 6/10, 8,7/15, 12/20, 15/25 e
+20/35 kV). Os cabos aéreos (Anti Tracking, Forex RDA) não entram: não vão em leito.
+
+**Sem item de fabricante.** Instrumentação com mais de 1 par ou terna e algumas formações ainda não têm folha no
+catálogo: BT multipolar de 50 a 240 mm², CTBL 2 a 4×16 e 2 e 4×25, MT tripolar de 300 a 630 mm² e MT alumínio tripolar. Cabos assim ficam com o erro "Cabo não encontrado no catálogo" até
+o item ser importado de um PDF ou criado à mão na aba Catálogo.
 
 Cada item traz: código, marca, referência, tensão, isolação, cobertura, Ø do condutor, espessura da isolação,
 Ø externo, peso, resistência a 20 °C e fonte (arquivo e página).
 
 **Mesmo código, várias marcas.** Uma formação pode existir em várias referências (ex.: `BT-1x3x2,5` na planilha, no G7 e no Afumex). O cabo usa:
 1. a referência escolhida na coluna **Referência** da aba Cabos;
-2. a **tensão de isolamento**: a da coluna **Tensão** do cabo ou, para cabos de BT sem tensão própria, a de **Premissas → Tensão dos cabos de BT**. Só entram itens de fabricante dessa tensão; se não houver, o cabo fica com erro dizendo quais tensões existem;
+2. a **tensão de isolamento**: a da coluna **Tensão** do cabo ou, para cabos de BT sem tensão própria, a de **Premissas → Tensão dos cabos de BT**. Só entram itens de fabricante dessa tensão; se o fabricante tem a formação só em outra tensão, o cabo fica com erro dizendo quais tensões existem. Se nenhum fabricante tem a formação (ex.: CT 4×0,75 mm²), vale o item da planilha (legado);
 3. o item marcado como **Padrão** na aba Catálogo (um por código);
 4. o 1º item **de fabricante** na ordem do catálogo;
 5. se nenhum fabricante tem a formação (ex.: instrumentação), o item da planilha (legado).
@@ -128,8 +191,12 @@ No cadastro guiado, a tensão escolhida já fica gravada no cabo.
 Para reproduzir os documentos antigos com os cabos das planilhas, mude em **Premissas → Cabos sem referência escolhida** para *Valores das planilhas antigas (legado)*.
 Os testes de validação (FORÇA 589/589, CWA-03 40/40, SDAI 270/270) usam essa opção.
 
-**Novos catálogos.** Na aba Catálogo, use *Importar catálogo de fabricante (PDF)*. Funciona com as folhas de dados que têm a tabela
-"Dados construtivos" (padrão Prysmian). A aplicação (BT, CT, CTBL…) é sugerida pelo nome do produto; confira.
+Com o catálogo padrão sem legado, essa opção só tem efeito em projetos que ainda têm os itens das planilhas
+(os projetos antigos e os importados de .xlsm).
+
+**Novos catálogos.** Na aba Catálogo, use *Importar catálogo de fabricante (PDF)*. Funciona com as folhas de dados
+Prysmian de baixa tensão (tabela "Dados construtivos") e de média tensão (tabela "Especificações técnicas").
+A aplicação (BT, CT, CTBL, MT…, MTAL…) é sugerida pelo nome do produto e pelo material do condutor; confira.
 Projetos criados antes recebem os itens novos com *Trazer itens do catálogo padrão*.
 
 Para atualizar o catálogo padrão a partir de uma pasta de PDFs, e gerar a planilha de conferência contra os valores das planilhas:
@@ -174,11 +241,25 @@ Quando a tabela é aplicada:
 
 ## Modo de cálculo
 
-- **Legado**: regras de cálculo das planilhas emitidas. Com os cabos das planilhas (ver *Catálogo*), dá os mesmos valores (validado: FORÇA 589/589 valores, CWA-03 40/40, SDAI 270/270).
+- **Legado**: regras de cálculo das planilhas emitidas. Com os cabos das planilhas (ver *Catálogo*) e a carga com reserva em "toda a largura livre", dá os mesmos valores (validado: FORÇA 589/589 valores, CWA-03 40/40, SDAI 270/270).
+
+**Carga com reserva em leitos** (Premissas), vale nos dois modos:
+- *Reserva cheia de cabos iguais aos do trecho* (padrão em projetos novos): segue a Petrobras N-1997, item 9.1.3. A carga dos cabos futuros é a da seção reserva do projeto (reserva × largura × camadas) totalmente preenchida por cabos com o mesmo peso por mm de largura dos cabos já previstos no trecho. Ex.: leito de 200 mm, 1 camada, reserva 20 %, cabos que ocupam 100 mm e pesam 6 kg/m → reserva de 40 mm × 0,06 kg/m por mm = 2,4 kg/m somados à carga atual.
+- *Soma só a reserva exigida da carga admissível*: carga atual + reserva mínima da carga admissível (ex.: 20 %) ≤ carga admissível, ou seja, a carga atual fica em até 80 %. As camadas não aumentam a carga admissível. Ex.: leito de 200 mm, reserva 20 %, 10 kg/m por 100 mm → soma 4 kg/m.
+- *Soma toda a largura livre* (planilhas antigas): soma a carga de todo o espaço vazio, como se fosse todo ocupado. Reprova quase todo leito com poucos cabos, porque o peso próprio do leito também entra na conta.
+- Na tela do trecho, a linha **Carga + reserva** mostra a soma e o percentual que o status compara com 100 %.
+- Ao importar uma planilha antiga essa escolha não muda.
+- A **carga admissível** (kg/m por 100 mm) deve ser a carga de trabalho segura do fabricante, ensaiada pela NBR IEC 61537, para o vão entre suportes do projeto. A N-1997 limita esse vão a 3 m (item 9.2.5.3) e pede o dimensionamento mecânico pela NEMA VE 1 (item 9.1.4). O padrão 10 kg/m por 100 mm vem da tabela Dispan das planilhas antigas, para vão de 2,5 m. Confira no catálogo do leito usado se a carga de tabela já desconta o peso próprio; o app soma o peso próprio à carga dos cabos, o que fica a favor da segurança.
+
+**Carga em leitos com septo** (Premissas):
+- *Leito inteiro* (padrão): o leito carrega o peso próprio uma vez, mais os cabos dos dois lados do septo, contra a carga admissível da largura total (ex.: 200 mm → 20 kg/m). Os compartimentos C e I mostram o mesmo resultado de carga; a ocupação continua separada por lado.
+- *Cada lado com o peso do leito inteiro* (planilhas antigas): cada compartimento soma o peso próprio inteiro e é comparado só com a sua largura.
 - **Corrigido**:
   - eletrodutos com os limites da NBR 5410 (53 % / 31 % / 40 %);
   - carga com reserva usando a carga admissível sobreposta do trecho;
   - comprimento do cabo somando também os eletrodutos.
+
+**Volume de material combustível** (nos dois modos): para cada cabo, (área externa − área dos condutores) × 1 m; a soma do trecho é comparada ao limite das Premissas e só é exigida quando o leito tem mais de uma camada. A base é a ABNT NBR 5410, item 6.2.11.3.5: várias camadas são admitidas se o volume de isolações, capas e coberturas não passar de 3,5 dm³/m (cabos de categoria BF) ou 7 dm³/m (categoria AF ou AF/R). As categorias vinham da NBR 6812, hoje substituída pela NBR NM IEC 60332-3. O padrão do app, 3 dm³/m, vem das planilhas antigas e é mais restritivo que a norma. A Petrobras N-1997 Rev. B não traz esse critério.
 
 Os problemas encontrados nas planilhas (OBS-1 a OBS-11) estão em `docs/ENGENHARIA_REVERSA.md`.
 
@@ -191,7 +272,7 @@ Menu **Exportar**:
   - um `IfcSystem` por cabo com os elementos da rota que estão naquele arquivo.
 
   Abra no Navisworks, ACC, BIMcollab ou Solibri e filtre por `Ocupacao_Cabos.Status`.
-- **Memória de cálculo (PDF)** e **Memória de cálculo (Word)**: um documento só para o projeto todo, com premissas, critérios, arquivos IFC usados, resumo e memória por trecho com a lista de cabos. O Word sai em A4 paisagem, com cabeçalho e "Folha X de Y", pronto para editar.
+- **Memória de cálculo (PDF)** e **Memória de cálculo (Word)**: um documento só para o projeto todo, com premissas, critérios, arquivos IFC usados, resumo e memória por trecho com a lista de cabos e o corte do leito em escala (o mesmo desenho do app, um por leito/compartimento com cabos). O Word sai em A4 paisagem, com cabeçalho e "Folha X de Y", pronto para editar.
 - **Relatório (Excel)**: abas Resumo, Cabos e Detalhe por trecho.
 - **Projeto (JSON)**: cópia de segurança.
 

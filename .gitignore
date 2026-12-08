@@ -20,3 +20,7 @@ desktop.ini
 
 # Catálogos de fabricantes (PDF) — material do fabricante
 Catalogos/*.pdf
+
+# Pacote gerado para o Azure
+nuvem_azure/dist/
+nuvem_hf/dist/

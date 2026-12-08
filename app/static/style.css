@@ -138,9 +138,18 @@ table.t th {
   background: #EEF1EF; color: var(--grafite-2); padding: 6px 7px; border-bottom: 1px solid var(--zinco-2);
 }
 table.t th.num { text-align: right; }
+table.t th.ordenavel { cursor: pointer; user-select: none; }
+table.t th.ordenavel:hover { color: var(--grafite); }
+table.t th.ordenavel::after { content: "▲▼"; display: inline-block; margin-left: 4px; font-size: 8px; letter-spacing: -1px;
+  vertical-align: 1px; color: var(--zinco-2); }
+table.t th.ordenavel.asc::after { content: "▲"; color: var(--cobre); font-size: 9px; letter-spacing: 0; }
+table.t th.ordenavel.desc::after { content: "▼"; color: var(--cobre); font-size: 9px; letter-spacing: 0; }
 table.t td { padding: 4px 7px; border-bottom: 1px solid #ECEFED; vertical-align: middle; }
 table.t td:first-child { white-space: nowrap; }
 table.t tbody tr:hover td { background: var(--zinco-3); cursor: pointer; }
+table.t tbody tr.grupo td, table.t tbody tr.grupo:hover td { background: var(--zinco-2); cursor: default; text-align: center;
+  font-weight: 600; font-size: 15px; padding: 9px 10px; border-top: 2px solid var(--zinco); }
+table.t tbody tr.grupo td span { font-weight: 400; color: var(--grafite-2); font-size: 13px; }
 table.t tr.sel td { background: var(--cobre-claro); }
 table.t tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--cobre); }
 table.t td input, table.t td select { width: 100%; padding: 2px 5px; border-color: transparent; background: transparent; }
@@ -198,6 +207,32 @@ table.t td input:focus, table.t td select:focus { border-color: var(--cobre); ba
   background: var(--branco); border-radius: 4px; border-top: 3px solid var(--cobre);
   padding: 20px; width: min(860px, 94vw); max-height: 90vh; overflow: auto; position: relative;
 }
+/* assistente de projeto novo */
+.assist h2 { margin: 0 0 10px; }
+.assist-passos { display: flex; list-style: none; margin: 0 0 16px; padding: 0; counter-reset: passo; }
+.assist-passos li {
+  flex: 1; position: relative; padding: 18px 4px 0; font-size: 12px; color: var(--grafite-2); text-align: center;
+  counter-increment: passo;
+}
+.assist-passos li::before {   /* trilho: um trecho de leito por passo */
+  content: ""; position: absolute; top: 6px; left: 0; right: 0; height: 4px; background: var(--zinco-2);
+}
+.assist-passos li::after {
+  content: counter(passo); position: absolute; top: -2px; left: 50%; transform: translateX(-50%);
+  width: 20px; height: 20px; line-height: 18px; border-radius: 50%; font-size: 11px; font-weight: 600;
+  background: var(--branco); border: 2px solid var(--zinco-2); color: var(--grafite-2);
+}
+.assist-passos li.feito::before, .assist-passos li.atual::before { background: var(--cobre); }
+.assist-passos li.feito::after { background: var(--cobre); border-color: var(--cobre); color: var(--branco); }
+.assist-passos li.atual { color: var(--grafite); font-weight: 600; }
+.assist-passos li.atual::after { border-color: var(--cobre); color: var(--cobre); }
+.assist-corpo { min-height: 240px; display: flex; flex-direction: column; gap: 8px; }
+.assist-corpo p { margin: 0; }
+.assist-pe { display: flex; gap: 6px; margin-top: auto; padding-top: 14px; border-top: 1px solid var(--zinco-2); }
+.assist-ok { background: var(--ok-fundo); border-left: 3px solid var(--terra); padding: 8px 10px; font-size: 13px; }
+.assist-tab { max-width: 520px; }
+.assist-tab tbody tr:hover td { background: none; cursor: default; }
+.txt-pend { color: var(--sinal); }
 #modal .fechar { position: absolute; right: 10px; top: 10px; background: var(--branco); color: var(--grafite); border-color: var(--zinco-2); }
 #aviso {
   position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 60; max-width: 80vw;
@@ -221,6 +256,14 @@ table.t td input:focus, table.t td select:focus { border-color: var(--cobre); ba
 .vazio { padding: 48px 20px; text-align: center; color: var(--grafite-2); }
 .vazio button { margin: 6px; }
 svg.corte { background: #F7F8F7; border: 1px solid var(--zinco-2); border-radius: 3px; width: 100%; }
+svg.corte circle.cb { cursor: help; transition: opacity .12s; }
+svg.corte.foco circle.cb { opacity: .22; }
+svg.corte.foco circle.cb.ativo { opacity: 1; stroke: #1F2427; }
+#dica-corte { position: fixed; z-index: 60; pointer-events: none; max-width: 340px; padding: 6px 9px; border-radius: 3px;
+  background: var(--grafite, #1F2427); color: #fff; font-size: 12px; line-height: 1.35; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+#dica-corte b { display: block; font-size: 13px; }
+#dica-corte span { color: #D5DAD7; }
+@media (prefers-reduced-motion: reduce) { svg.corte circle.cb { transition: none; } }
 textarea.json { width: 100%; height: 260px; font-family: Consolas, monospace; font-size: 12px; }
 .rota-lista li { margin: 3px 0; }
 
@@ -268,3 +311,7 @@ button.op.novo[aria-pressed="true"] { background: var(--cobre-claro); color: var
   .carimbo { margin-left: 0; width: 100%; border-left: 0; border-top: 1px solid #39424A; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* escolha das seções da lista de cabos */
+.lista-secoes { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.lista-secoes label { display: flex; align-items: center; gap: 8px; cursor: pointer; }

@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import datetime
 import html
+import io
 
 from openpyxl import Workbook
 from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+
+from . import corte
 
 VERDE, VERMELHO, CINZA = "C6EFCE", "FFC7CE", "EDEDED"
 
@@ -165,7 +168,10 @@ td.e { text-align: left; }
 .sem { color: #7f7f7f; }
 p { margin: 2pt 0; }
 .meta td { text-align: left; border: none; font-size: 9pt; }
+.fig { margin: 4pt 0 1pt 0; }
+.leg { font-size: 7.5pt; color: #545e63; margin: 0 0 6pt 0; }
 """
+FIG_ESCALA = 0.62   # px do SVG do corte -> pt no PDF (620 px ≈ 385 pt ≈ 13,6 cm)
 
 
 def _cls(st):
@@ -192,6 +198,7 @@ def memoria_blocos(proj, res) -> list:
     """Conteúdo da memória de cálculo, neutro de formato (vira HTML/PDF e Word).
     Blocos: ("h1", txt) ("meta", [[(rótulo, valor), ...], ...]) ("h2", txt) ("h3", txt, status)
             ("p", [(txt, negrito), ...]) ("tabela", [cabeçalhos], [[(txt, classe), ...], ...])
+            ("figura", svg, legenda)   — corte do leito (ocupacao/corte.py)
     classe: "e" (alinhado à esquerda), "ok" / "pend" / "sem" (status) ou ""."""
     info = proj.get("info", {})
     pr = proj["premissas"]
@@ -227,10 +234,24 @@ def memoria_blocos(proj, res) -> list:
                   "reserva mínima.", False)]),
           ("p", [("Carga: ", True),
                  ("soma dos pesos dos cabos [kg/m] + peso próprio do leito, comparada à carga admissível (kg/m por 100 mm × "
-                  "largura/100). Verifica-se também que, se o espaço livre fosse ocupado, a carga continuaria admissível.", False)]),
+                  "largura/100). A carga admissível é a carga de trabalho segura do fabricante (ensaio conforme ABNT NBR "
+                  "IEC 61537, dimensionamento conforme NEMA VE 1, Petrobras N-1997 item 9.1.4) para o vão entre suportes "
+                  "adotado, de no máximo 3 m (N-1997 item 9.2.5.3). Verifica-se também que a carga continua admissível somando "
+                  + ("a carga de todo o espaço livre (critério das planilhas antigas)."
+                     if pr.get("carga_reserva") == "livre" else
+                     "a carga da reserva mínima (reserva × largura × carga admissível)."
+                     if pr.get("carga_reserva") == "exigida" else
+                     "a carga dos cabos futuros, com a seção reserva do projeto (reserva × largura × camadas) totalmente "
+                     "preenchida por cabos de mesmo peso por milímetro de largura que os cabos do trecho (Petrobras N-1997, "
+                     "item 9.1.3).")
+                  + (" Em leitos com septo, a carga é a do leito inteiro: peso próprio + cabos dos dois lados, "
+                     "comparada à carga admissível da largura total." if pr.get("carga_septo", "leito") != "separado" else ""),
+                  False)]),
           ("p", [("Volume de material combustível: ", True),
                  ("(área externa − área dos condutores) × 1 m, somado por trecho, comparado ao limite; exigido quando o leito "
-                  "tem mais de uma camada.", False)]),
+                  "tem mais de uma camada, conforme ABNT NBR 5410, item 6.2.11.3.5 (várias camadas são admitidas se o volume "
+                  "de isolações, capas e coberturas não passar de 3,5 dm³/m para cabos de categoria BF ou 7 dm³/m para "
+                  "categoria AF ou AF/R).", False)]),
           ("p", [("Eletrodutos: ", True),
                  ("soma das áreas externas dos cabos ÷ área do eletroduto; atende se a reserva livre for ≥ à mínima"
                   + (" (modo corrigido: limites da NBR 5410 — 53 %, 31 % e 40 % para 1, 2 e 3 ou mais cabos)."
@@ -266,6 +287,10 @@ def memoria_blocos(proj, res) -> list:
                         (_txt(_pct(u.get("reserva_pct"))), ""), (_txt(u.get("camadas_necessarias")), ""),
                         (_txt(u.get("carga_kg_m"), 3), ""), (_txt(_pct(u.get("carga_pct"))), ""),
                         (_txt(u.get("vol_comb"), 3), "")]]))
+            fig = corte.svg(u, proj, res)
+            if fig:
+                b.append(("figura", fig, "Corte do leito, ilustrativo e em escala: cabos maiores embaixo, cada um no ponto "
+                                         "mais baixo onde cabe; contorno vermelho = acima do número de camadas admitido."))
         else:
             b.append(("tabela", ["Aplicação", "Diâmetro", "Comprimento [m]", "Ocupação [mm²]", "Ocupação [%]",
                                  "Reserva [%]", "Carga [kg/m]"],
@@ -288,12 +313,21 @@ def memoria_blocos(proj, res) -> list:
     return b
 
 
-def memoria_html(proj, res) -> str:
+def memoria_html(proj, res, arquivos: dict | None = None) -> str:
+    """HTML da memória. As figuras (SVG) vão para 'arquivos' {nome: bytes}, referenciadas por <img>."""
     e = html.escape
     h = []
+    nfig = 0
     for bl in memoria_blocos(proj, res):
         k = bl[0]
-        if k == "h1":
+        if k == "figura":
+            nfig += 1
+            nome = f"corte{nfig}.svg"
+            if arquivos is not None:
+                arquivos[nome] = bl[1].encode("utf-8")
+            larg = float(bl[1].split('width="', 1)[1].split('"', 1)[0]) * FIG_ESCALA
+            h.append(f"<div class='fig'><img src='{nome}' width='{larg:.0f}'/></div><p class='leg'>{e(bl[2])}</p>")
+        elif k == "h1":
             h.append(f"<h1>{e(bl[1])}</h1>")
         elif k == "h2":
             h.append(f"<h2>{e(bl[1])}</h2>")
@@ -335,7 +369,8 @@ def _par(runs: str, estilo=None, alinh=None, keep=False) -> str:
     return f'<w:p>{f"<w:pPr>{ppr}</w:pPr>" if ppr else ""}{runs}</w:p>'
 
 
-def _tabela_docx(cab, linhas, largura_total=15398) -> str:
+def _tabela_docx(cab, linhas, largura_total=15398, junto=False) -> str:
+    """junto=True: tabela fica na mesma página do que vem depois (a figura do corte)."""
     n = len(cab)
     larg = [largura_total // n] * n
     if n > 6:   # primeira coluna (trecho / tag) mais larga
@@ -349,7 +384,7 @@ def _tabela_docx(cab, linhas, largura_total=15398) -> str:
         sh = f'<w:shd w:val="clear" w:color="auto" w:fill="{fundo}"/>' if fundo else ""
         return (f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{sh}</w:tcPr>'
                 + _par(_run(t, bold=cab or cl in ("ok", "pend"), cor=cor, tam=14),
-                       estilo="Tabela", alinh="left" if cl == "e" else "center") + "</w:tc>")
+                       estilo="Tabela", alinh="left" if cl == "e" else "center", keep=junto) + "</w:tc>")
 
     borda = "".join(f'<w:{b} w:val="single" w:sz="4" w:space="0" w:color="A6A6A6"/>'
                     for b in ("top", "left", "bottom", "right", "insideH", "insideV"))
@@ -360,16 +395,38 @@ def _tabela_docx(cab, linhas, largura_total=15398) -> str:
     for lin in linhas:
         xml.append("<w:tr><w:trPr><w:cantSplit/></w:trPr>" + "".join(cel(t, w, cl) for (t, cl), w in zip(lin, larg)) + "</w:tr>")
     xml.append("</w:tbl>")
-    return "".join(xml) + _par("", estilo="Tabela")
+    return "".join(xml) + _par("", estilo="Tabela", keep=junto)
+
+
+def _figura_docx(n, cx, cy) -> str:
+    """Imagem inline (word/media/corte<n>.png, relação rIdImg<n>) com tamanho cx × cy em EMU."""
+    return (f'<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/>'
+            f'<wp:docPr id="{n}" name="Corte {n}"/>'
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            f'<pic:nvPicPr><pic:cNvPr id="{n}" name="corte{n}.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+            f'<pic:blipFill><a:blip r:embed="rIdImg{n}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+            f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+            '</wp:inline></w:drawing></w:r>')
 
 
 def docx(proj, res, caminho):
     import zipfile
 
-    corpo = []
-    for bl in memoria_blocos(proj, res):
+    corpo, imagens = [], []
+    blocos = memoria_blocos(proj, res)
+    for i_bl, bl in enumerate(blocos):
         k = bl[0]
-        if k == "h1":
+        if k == "figura":
+            dados, w, h = corte.png(bl[1], dpi=150)
+            imagens.append(dados)
+            n = len(imagens)
+            cx, cy = int(w * FIG_ESCALA * 12700), int(h * FIG_ESCALA * 12700)   # pt -> EMU
+            corpo.append(_par(_figura_docx(n, cx, cy), keep=True))
+            corpo.append(_par(_run(bl[2], cor="545E63", tam=15)))
+        elif k == "h1":
             corpo.append(_par(_run(bl[1]), estilo="Title"))
         elif k == "h2":
             corpo.append(_par(_run(bl[1]), estilo="Heading1", keep=True))
@@ -382,13 +439,15 @@ def docx(proj, res, caminho):
         elif k == "p":
             corpo.append(_par("".join(_run(t, bold=bold) for t, bold in bl[1]), alinh="both"))
         elif k == "tabela":
-            corpo.append(_tabela_docx(bl[1], bl[2]))
+            prox = blocos[i_bl + 1][0] if i_bl + 1 < len(blocos) else ""
+            corpo.append(_tabela_docx(bl[1], bl[2], junto=prox == "figura"))
     info = proj.get("info", {})
     # A4 paisagem, margens de 2 cm; cabeçalho com projeto/documento e rodapé "Folha X de Y"
     sect = ('<w:sectPr><w:headerReference w:type="default" r:id="rIdCab"/><w:footerReference w:type="default" r:id="rIdRod"/>'
             '<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>'
             '<w:pgMar w:top="1021" w:right="720" w:bottom="1021" w:left="720" w:header="454" w:footer="454" w:gutter="0"/></w:sectPr>')
-    documento = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {_W}><w:body>'
+    documento = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {_W} '
+                 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>'
                  + "".join(corpo) + sect + "</w:body></w:document>")
     cab_txt = f"{proj['nome']}   {info.get('documento') or ''}   Rev. {info.get('revisao') or ''}".strip()
     cabecalho = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {_W}>'
@@ -424,6 +483,7 @@ def docx(proj, res, caminho):
              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
              '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
              '<Default Extension="xml" ContentType="application/xml"/>'
+             '<Default Extension="png" ContentType="image/png"/>'
              '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
              '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
              '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
@@ -440,7 +500,9 @@ def docx(proj, res, caminho):
                 '<Relationship Id="rIdEst" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
                 '<Relationship Id="rIdCab" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>'
                 '<Relationship Id="rIdRod" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>'
-                '</Relationships>')
+                + "".join(f'<Relationship Id="rIdImg{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+                          f'Target="media/corte{i}.png"/>' for i in range(1, len(imagens) + 1))
+                + '</Relationships>')
     agora = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
@@ -458,17 +520,24 @@ def docx(proj, res, caminho):
         z.writestr("word/header1.xml", cabecalho)
         z.writestr("word/footer1.xml", rodape)
         z.writestr("word/_rels/document.xml.rels", doc_rels)
+        for i, dados in enumerate(imagens, 1):
+            z.writestr(f"word/media/corte{i}.png", dados)
     return caminho
 
 
 def pdf(proj, res, caminho):
     import pymupdf
 
-    corpo = memoria_html(proj, res)
+    arquivos = {}
+    corpo = memoria_html(proj, res, arquivos)
+    arq = pymupdf.Archive()
+    for nome, dados in arquivos.items():
+        arq.add(dados, nome)
     pagina = pymupdf.paper_rect("a4")
     area = pagina + (36, 48, -36, -40)
-    story = pymupdf.Story(html=corpo, user_css=CSS)
-    w = pymupdf.DocumentWriter(caminho)
+    story = pymupdf.Story(html=corpo, user_css=CSS, archive=arq)
+    buf = io.BytesIO()
+    w = pymupdf.DocumentWriter(buf)
     mais = 1
     while mais:
         dev = w.begin_page(pagina)
@@ -477,13 +546,14 @@ def pdf(proj, res, caminho):
         w.end_page()
     w.close()
     # cabeçalho e rodapé
-    doc = pymupdf.open(caminho)
+    doc = pymupdf.open("pdf", buf.getvalue())
     n = len(doc)
     info = proj.get("info", {})
     for i, pg in enumerate(doc, 1):
         pg.insert_text((36, 28), f"{proj['nome']}  {info.get('documento') or ''}  Rev. {info.get('revisao') or ''}",
                        fontsize=8, color=(0.3, 0.3, 0.3))
         pg.insert_text((pagina.width - 110, pagina.height - 20), f"Folha {i} de {n}", fontsize=8, color=(0.3, 0.3, 0.3))
-    doc.saveIncr()
+    # cada figura do Story traz a própria cópia da fonte; garbage=4 junta as repetidas (100 MB -> 3 MB)
+    doc.save(caminho, garbage=4, deflate=True, use_objstms=1)
     doc.close()
     return caminho

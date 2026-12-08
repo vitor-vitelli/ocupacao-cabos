@@ -58,7 +58,8 @@ def carregar(path: str) -> ProjetoLegado:
     cel = lambda M, lin, col: M[lin - 1][col - 1]
 
     p = Premissas(reserva_leito=cel(L, 2, 4), camadas=cel(L, 2, 6), kg_m_100mm=cel(L, 2, 8),
-                  vol_comb_max=cel(L, 2, 10), reserva_eletroduto=cel(E, 2, 4))
+                  vol_comb_max=cel(L, 2, 10), reserva_eletroduto=cel(E, 2, 4),
+                  carga_reserva="livre")   # regra de carga com reserva das planilhas
 
     itens, bruto = [], []
     for lin in range(1001, 1471):
@@ -140,12 +141,12 @@ def importar_para_projeto(projeto: dict, caminho: str) -> dict:
     # premissas: só se o projeto ainda não tem cabos
     if not projeto["cabos"]:
         for k, v in asdict(leg.premissas).items():
-            if k != "modo" and v is not None:
+            if k not in ("modo", "carga_reserva") and v is not None:
                 projeto["premissas"][k] = v
         rel["premissas"] = "importadas da planilha"
     else:
         dif = {k: (projeto["premissas"].get(k), v) for k, v in asdict(leg.premissas).items()
-               if k != "modo" and v is not None and projeto["premissas"].get(k) != v}
+               if k not in ("modo", "carga_reserva") and v is not None and projeto["premissas"].get(k) != v}
         rel["premissas"] = f"mantidas as do projeto; diferenças: {dif}" if dif else "iguais às do projeto"
 
     # catálogo: códigos usados pelos cabos desta planilha assumem os valores dela

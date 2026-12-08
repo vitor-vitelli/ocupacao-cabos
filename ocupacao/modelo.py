@@ -19,7 +19,7 @@ import re
 from collections import defaultdict
 from dataclasses import asdict
 
-from .motor import (Cabo, Catalogo, ItemCatalogo, Premissas, TrechoEletroduto, TrechoLeito,
+from .motor import (carga_reserva_cabos, Cabo, Catalogo, ItemCatalogo, Premissas, TrechoEletroduto, TrechoLeito,
                     calcular_eletroduto, calcular_leito, chave_catalogo)
 
 VERSAO = 1
@@ -30,6 +30,12 @@ PREMISSAS_PADRAO = {"reserva_leito": 0.20, "camadas": 1, "kg_m_100mm": 10, "vol_
                     # cabo sem referência escolhida: "fabricante" (catálogo de fabricante, ex.: Prysmian) ou
                     # "planilha" (valores das planilhas P24082, para reproduzir os documentos antigos)
                     "catalogo_preferido": "fabricante",
+                    # carga com reserva: "cabos" (N-1997 9.1.3: seção reserva cheia de cabos iguais aos do trecho),
+                    # "exigida" (reserva exigida da carga admissível) ou "livre" (toda a largura livre, como as planilhas)
+                    "carga_reserva": "cabos",
+                    # leito com septo: "leito" (carga do leito inteiro: peso próprio + cabos dos dois lados) ou
+                    # "separado" (cada compartimento com o peso próprio inteiro, como as planilhas)
+                    "carga_septo": "leito",
                     # tensão de isolamento dos cabos de BT que não dizem a sua ("" = não definida: escolher por cabo)
                     "tensao_bt": ""}
 # Divisão dos leitos de Controle/Instrumentação (septo): [largura total, controle, instrumentação] em mm.
@@ -98,12 +104,12 @@ def salvar(proj: dict, caminho: str):
 # --------------------------------------------------------------------------
 # Famílias / segregação
 # --------------------------------------------------------------------------
-FAMILIAS_VALIDAS = ("FORCA", "CONTROLE", "INST")
+FAMILIAS_VALIDAS = ("FORCA", "CONTROLE", "INST", "REDE")
 
 
 def familia_cabo(aplicacao: str, tipos: list | None = None) -> str:
     """Família de segregação do cabo. 'tipos' = premissas.tipos_cabo (tipos criados pelo usuário:
-    [{"codigo": "FO", "nome": "Fibra óptica", "familia": "INST" | "CONTROLE" | "FORCA" | ""}])."""
+    [{"codigo": "FO", "nome": "Fibra óptica", "familia": "INST" | "CONTROLE" | "FORCA" | "REDE" | ""}])."""
     a = str(aplicacao or "").upper().strip()
     if a.startswith(("MT", "BT")):
         return "FORCA"
@@ -111,6 +117,8 @@ def familia_cabo(aplicacao: str, tipos: list | None = None) -> str:
         return "CONTROLE"
     if a.startswith("INST"):
         return "INST"
+    if a == "UTP":   # cabo de rede: só em leitos e eletrodutos de rede (N-1997 9.6.9: redes em bandejamento próprio)
+        return "REDE"
     for tp in tipos or []:
         if a and a == str(tp.get("codigo") or "").upper().strip():
             f = str(tp.get("familia") or "").upper()
@@ -126,6 +134,8 @@ def familias_trecho(aplicacao: str) -> set:
         return {"CONTROLE"}
     if a in ("INST", "I", "INSTRUMENTACAO", "INSTRUMENTAÇÃO"):
         return {"INST"}
+    if a in ("R", "REDE", "REDES", "UTP"):
+        return {"REDE"}
     if a in ("C/I", "CI"):
         return {"CONTROLE", "INST"}
     return set()  # vazio = aceita tudo
@@ -203,14 +213,25 @@ def unidades(proj: dict) -> dict:
     return out
 
 
+def nome_base(nome) -> str:
+    """Nome do trecho sem a largura/diâmetro do fim: 'LT C/I-2-024(600)' -> 'LT C/I-2-024',
+    'EI-2-031-Ø3/4"' -> 'EI-2-031' (listas de cabos costumam citar só a TAG)."""
+    n = re.sub(r"\s*-\s*Ø.*$", "", str(nome or "").strip())
+    return re.sub(r"(\s*\([^)]*\))+$", "", n).strip()
+
+
 def indice_nomes(proj: dict) -> dict:
-    """nome normalizado -> ("unidade", id) | ("trecho", id)  (trecho com compartimentos: escolhe pela família)."""
+    """nome normalizado -> ("unidade", id) | ("trecho", id)  (trecho com compartimentos: escolhe pela família).
+    Também ("base", nome sem largura/diâmetro) -> [alvos], usado quando o nome exato não existe."""
     idx = {}
     for t in proj["trechos"]:
         comps = (t.get("compartimentos") or []) if t.get("tipo", "leito") == "leito" else []
         alvo = ("trecho", t["id"]) if comps else ("unidade", t["id"])
         for n in [t["id"], *(t.get("apelidos") or [])]:
             idx.setdefault(norm(n), alvo)
+        b = norm(nome_base(t["id"]))
+        if b and b != norm(t["id"]):
+            idx.setdefault(("base", b), []).append(alvo)
         for c in comps:
             uid = f"{t['id']}-{c['sufixo']}"
             for n in [uid, *(c.get("apelidos") or [])]:
@@ -223,17 +244,19 @@ def resolver_rota(cabo: dict, idx: dict, trechos_por_id: dict, tipos: list | Non
     res, pend = [], []
     for item in cabo.get("rota") or []:
         k = idx.get(norm(item))
-        if not k:
+        # sem o nome exato: a TAG sem largura/diâmetro vale para todos os trechos dela (ex.: LTF-2-002 de 200 e de 600)
+        alvos = [k] if k else idx.get(("base", norm(nome_base(item)))) or []
+        if not alvos:
             pend.append(item)
             continue
-        tipo, ident = k
-        if tipo == "trecho":
-            t = trechos_por_id[ident]
-            comps = t["compartimentos"]
-            escolhido = next((c for c in comps if fam and fam in familias_trecho(c.get("aplicacao"))), comps[0])
-            ident = f"{t['id']}-{escolhido['sufixo']}"
-        if ident not in res:
-            res.append(ident)
+        for tipo, ident in alvos:
+            if tipo == "trecho":
+                t = trechos_por_id[ident]
+                comps = t["compartimentos"]
+                escolhido = next((c for c in comps if fam and fam in familias_trecho(c.get("aplicacao"))), comps[0])
+                ident = f"{t['id']}-{escolhido['sufixo']}"
+            if ident not in res:
+                res.append(ident)
     return res, pend
 
 
@@ -244,11 +267,62 @@ def premissas_motor(proj) -> Premissas:
     pr = proj["premissas"]
     return Premissas(reserva_leito=num(pr.get("reserva_leito"), 0.2), camadas=num(pr.get("camadas"), 1),
                      kg_m_100mm=num(pr.get("kg_m_100mm"), 10), vol_comb_max=num(pr.get("vol_comb_max"), 3),
-                     reserva_eletroduto=num(pr.get("reserva_eletroduto"), 0.4), modo=pr.get("modo", "legado"))
+                     reserva_eletroduto=num(pr.get("reserva_eletroduto"), 0.4), modo=pr.get("modo", "legado"),
+                     carga_reserva=pr.get("carga_reserva") or "exigida")
 
 
 def _limpo(d: dict) -> dict:
     return {k: (round(v, 6) if isinstance(v, float) else v) for k, v in d.items()}
+
+
+def _carga_leito_inteiro(proj: dict, p, unid: dict, membros: dict, res_unid: dict) -> None:
+    """Leito com septo: a carga é verificada no leito inteiro (peso próprio + cabos dos dois lados),
+    contra a carga admissível da largura total; o resultado vale para todos os compartimentos."""
+    por_trecho = defaultdict(list)
+    for uid, u in unid.items():
+        if u["tipo"] == "leito" and u["compartimento"] is not None:
+            por_trecho[u["trecho"]].append(uid)
+    tpid = {t["id"]: t for t in proj["trechos"]}
+    for tid, uids in por_trecho.items():
+        t = tpid[tid]
+        sk = sum(c.kg_m or 0 for uid in uids for c in membros.get(uid, []) if c.erro is None)
+        if not sk:
+            continue
+        larg = num(t.get("largura")) or sum(unid[uid]["largura"] or 0 for uid in uids)
+        kgadm = num(t.get("ov_kg_m_100mm")) or p.kg_m_100mm
+        cap = kgadm * larg / 100 if larg else None
+        if not cap:
+            continue
+        carga = sk + (unid[uids[0]]["carga_propria"] or 0)
+        res = 0.0
+        for uid in uids:
+            u, r = unid[uid], res_unid[uid]
+            cap_mm = (u["largura"] or 0) * (u["ov_camadas"] if u["ov_camadas"] is not None else p.camadas)
+            if p.carga_reserva == "cabos":
+                cs = [c for c in membros.get(uid, []) if c.erro is None]
+                res += carga_reserva_cabos(sum(c.kg_m or 0 for c in cs), sum(c.largura_mm or 0 for c in cs),
+                                           u["ov_reserva"] if u["ov_reserva"] is not None else p.reserva_leito,
+                                           u["largura"] or 0,
+                                           u["ov_camadas"] if u["ov_camadas"] is not None else p.camadas)
+                continue
+            if p.carga_reserva == "livre":
+                lr = cap_mm - (r.get("ocupacao_mm") or 0)
+            else:
+                lr = (u["ov_reserva"] if u["ov_reserva"] is not None else p.reserva_leito) * (u["largura"] or 0)
+            kg_res = (u["ov_kg_m_100mm"] or p.kg_m_100mm) if p.modo == "corrigido" else p.kg_m_100mm
+            res += abs(lr * kg_res / 100)
+        carga_pct, res_pct = carga / cap, res / cap
+        st_c = "OK" if carga_pct <= 1 else "PEND"
+        st_r = "OK" if carga_pct + res_pct <= 1 else "PEND"
+        st_g = "OK" if st_c == st_r == "OK" else "PEND"
+        for uid in uids:
+            d = res_unid[uid]
+            d.update(carga_kg_m=carga, carga_pct=carga_pct, st_carga=st_c, reserva_perm_kg_m=cap - carga,
+                     reserva_100_kg_m=res, reserva_carga_pct=res_pct, st_reserva_carga=st_r, st_geral_carga=st_g,
+                     carga_leito_inteiro=True, carga_adm_kg_m=cap)
+            if d["status"] != "SEM CABOS":
+                d["status"] = "OK" if (d.get("st_geral_ocupacao"), st_g, d.get("st_geral_vol")) == ("OK", "OK", "OK") else "PEND"
+            res_unid[uid] = _limpo(d)
 
 
 def calcular(proj: dict) -> dict:
@@ -320,6 +394,9 @@ def calcular(proj: dict) -> dict:
                  diametro_pol=u["diametro_pol"], comprimento=u["comprimento"], carga_propria=u["carga_propria"],
                  cabos=[c.tag for c in cabos], n_cabos=len(cabos))
         res_unid[uid] = _limpo(d)
+
+    if (proj.get("premissas") or {}).get("carga_septo", "leito") != "separado":
+        _carga_leito_inteiro(proj, p, unid, membros, res_unid)
 
     # comprimentos dos cabos (B e C da planilha)
     for tag, rc in res_cabos.items():

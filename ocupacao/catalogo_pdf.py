@@ -1,9 +1,13 @@
 """
 Leitura de catálogos (folhas de dados) de fabricantes em PDF para o catálogo de cabos.
 
-Formato suportado: folhas de dados Prysmian Brasil (tabela "DADOS CONSTRUTIVOS" com as colunas
-Construção básica | Nº condutores | Seção [mm²] | Ø condutor [mm] | Espessura isolação [mm] |
-Ø externo [mm] | Peso [kg/km] | Resistência a 20 °C [Ω/km]). Outras folhas com a mesma tabela também funcionam.
+Formatos suportados (folhas de dados Prysmian Brasil):
+- baixa tensão/controle: tabela "DADOS CONSTRUTIVOS" com as colunas Construção básica | Nº condutores |
+  Seção [mm²] | Ø condutor [mm] | Espessura isolação [mm] | Ø externo [mm] | Peso [kg/km] | Resistência a 20 °C;
+- média tensão: tabela "ESPECIFICAÇÕES TÉCNICAS" com Seção [mm²] | Nº condutores | Ø condutor | Espessura da
+  isolação | Ø sobre a isolação | Ø externo | Peso [kg/km] | Resistência a 20 °C. A classe vem do título
+  ("15kV" -> 8,7/15 kV) e o condutor de alumínio leva à aplicação MTAL.
+Outras folhas com a mesma tabela também funcionam.
 
 Cada linha vira um item do catálogo com o código usado nos cálculos (APLICAÇÃO-1xNxSEÇÃO) e as
 informações de origem: marca, referência (linha do produto), tensão, materiais, documento e página.
@@ -15,6 +19,7 @@ import re
 
 # referência do produto -> aplicação do app (1ª regra que casar com o título; senão, heurística)
 REGRAS_APLICACAO = [
+    (r"\bUTP\b|\bCAT\.?\s*\d", "UTP"),          # cabo de rede (par trançado): nº de pares x seção
     (r"CTL\s*BFC|BLINDAD|BLINDAGEM", "CTBL"),
     (r"\bCTL\b|CONTROLE", "CT"),
     (r"INSTRUMENTA.*TERNA|TRIAD", "INST(T)"),
@@ -23,6 +28,11 @@ REGRAS_APLICACAO = [
 COLUNAS = ["formacao_txt", "n_condutores", "secao", "d_condutor", "esp_isolacao", "d_externo", "peso_kg_km", "rcc"]
 RE_LINHA = re.compile(r"^\s*(\d+)\s*[xX]\s*(\d+(?:[.,]\d+)?)\s*$")
 RE_NUM = re.compile(r"^\s*-?\d+(?:[.,]\d+)*\s*$")
+# classe de tensão no título da folha de MT (ex.: "EPROTENAX 90 15kV Cu B6") -> Uo/U
+CLASSES_MT = {"3,6": "3,6/6", "6": "3,6/6", "7,2": "3,6/6", "10": "6/10", "12": "6/10", "15": "8,7/15",
+              "17,5": "8,7/15", "20": "12/20", "24": "12/20", "25": "15/25", "35": "20/35", "36": "20/35"}
+COLUNAS_MT = ["secao", "n_condutores", "d_condutor", "esp_isolacao", "d_sobre_isolacao", "d_externo",
+              "peso_kg_km", "rcc"]
 RE_TENSAO = re.compile(r"(\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?\s*k?V|\d+(?:[.,]\d+)?\s*k?V)\b", re.IGNORECASE)
 
 
@@ -42,8 +52,136 @@ def _campo(linhas: list[str], rotulo: str) -> str:
     return ""
 
 
+def classe_mt(titulo: str) -> str:
+    """'EPRO COMPACT 105 15kV Cu B6' -> '8,7/15' (vazio se o título não traz uma classe de média tensão)."""
+    m = re.search(r"(?<![/\d,.])(\d+(?:[.,]\d+)?)\s*kV\b", titulo, re.IGNORECASE)
+    return CLASSES_MT.get(m.group(1).replace(".", ","), "") if m else ""
+
+
+def _tabela_mt(ls: list[str]) -> list[dict]:
+    """Linhas da tabela de MT: 8 números seguidos depois do cabeçalho (que termina em 'Resistência ... 20° C')."""
+    ini = next((i for i, l in enumerate(ls) if re.search(r"20\s*°\s*C", l)
+                and any("ESPECIFICA" in x.upper() for x in ls[:i])), None)
+    if ini is None:
+        return []
+    linhas, i = [], ini + 1
+    while i + 7 < len(ls) and all(RE_NUM.match(x) for x in ls[i:i + 8]):
+        vals = dict(zip(COLUNAS_MT, [_num(x) for x in ls[i:i + 8]]))
+        if not (isinstance(vals["n_condutores"], int) and 1 <= vals["n_condutores"] <= 4):
+            break
+        linhas.append(vals)
+        i += 8
+    return linhas
+
+
+MARCAS = ["Prysmian", "Poliron", "Nexans", "Cobrecom", "Induscabos", "Conduspar", "Sil", "Corfio"]
+RE_NUM_TOL = re.compile(r"^\s*(-?\d+(?:[.,]\d+)?)\s*(?:\+/-|±)\s*\d+(?:[.,]\d+)?\s*$")   # "6,8 +/-1,2"
+# Poliron Machcontrol: cada linha "N x S" traz 3 variantes (padrão CM/CA | blindado fita de cobre E | armado trança de aço C)
+VARIANTES_MACHCONTROL = [   # (referência, aplicação, colunas de Ø externo e peso na linha)
+    ("CM", "CT", 0, 1),            # sem blindagem
+    ("CA", "CTBL", 0, 1),          # blindagem de alumínio + dreno: mesmos dimensionais do padrão
+    ("CM E", "CTBL", 3, 4),        # blindagem fita de cobre (B, trança de cobre, usa a mesma tabela)
+    ("CM C", "CT", 6, 7),          # armado trança de aço (D, fita de aço, usa a mesma tabela)
+]
+
+
+def _numtol(s):
+    m = RE_NUM_TOL.match(str(s))
+    return _num(m.group(1)) if m else _num(s) if RE_NUM.match(str(s)) else None
+
+
+def _tabela_variantes(paginas: list[str], info: dict) -> tuple[list, list]:
+    """Folhas Poliron Machcontrol: título de página "Machcontrol XL – 500V – 0,5 mm²" e linhas
+    "N x S" | Ø ext | peso | Ø int E | Ø ext E | peso E | Ø int C | Ø ext C | peso C."""
+    texto = "\n".join(paginas)
+    rcc = {}
+    ls_all = [l.strip() for l in texto.splitlines() if l.strip()]
+    for i, l in enumerate(ls_all):   # tabela de resistência: seção | DCR máx. a 20 °C
+        if l.lower() == "(ohm/km)":
+            j = i + 1
+            while j + 1 < len(ls_all) and RE_NUM.match(ls_all[j]) and RE_NUM.match(ls_all[j + 1]):
+                rcc[_num(ls_all[j])] = _num(ls_all[j + 1])
+                j += 2
+            break
+    itens, avisos, vistos = [], [], set()
+    for npag, pg in enumerate(paginas, start=1):
+        ls = [l.strip() for l in pg.splitlines() if l.strip()]
+        tit = next((l for l in ls if re.search(r"Machcontrol.*\d+\s*V\s*[–-]", l, re.IGNORECASE)), None)
+        if not tit:
+            continue
+        linha_prod = re.match(r"(.*?)\s*[–-]\s*(\d+)\s*V", tit)
+        produto, volts = linha_prod.group(1).strip().upper(), linha_prod.group(2)
+        for i, l in enumerate(ls):
+            m = RE_LINHA.match(l)
+            if not m or i + 8 >= len(ls):
+                continue
+            vals = [_numtol(x) for x in ls[i + 1:i + 9]]
+            if any(v is None for v in vals):
+                continue
+            n, s = int(m.group(1)), _num(m.group(2))
+            d_cond = round((4 * s / 3.141592653589793) ** 0.5, 2)   # Ø equivalente da seção (a folha não traz)
+            for suf, aplic, cd, cp in VARIANTES_MACHCONTROL:
+                ref = f"{produto} {suf} {volts}V"
+                codigo = f"{aplic}-1x{n}x{str(s).replace('.', ',')}"
+                if (codigo.upper(), ref) in vistos:
+                    continue
+                vistos.add((codigo.upper(), ref))
+                itens.append({"codigo": codigo, "tensao": aplic, "formacao": f"1x{n}", "secao": s,
+                              "d_condutor": d_cond, "esp_isolacao": None, "d_sobre_isolacao": None,
+                              "d_externo": vals[cd], "peso_kg_km": vals[cp], "rcc": rcc.get(s),
+                              **info, "referencia": ref, "tensao_isolamento": f"{volts}V",
+                              "isolacao": "XLPE", "cobertura": "PVC/ST2",
+                              "condutor": "Cobre classe 5" + (", blindagem alumínio" if suf == "CA" else
+                                                              ", blindagem fita de cobre" if suf == "CM E" else
+                                                              ", armação trança de aço" if suf == "CM C" else ""),
+                              "pagina": npag, "padrao": False, "fonte": f"{info['arquivo']} p.{npag}"})
+    if itens:
+        avisos.append("Ø do condutor calculado pela seção (a folha não traz); Ø externo = valor nominal, sem a tolerância.")
+    return itens, avisos
+
+
+def awg_mm(awg: float) -> tuple[float, float]:
+    """Bitola AWG -> (Ø do condutor [mm], seção [mm²])."""
+    d = 0.127 * 92 ** ((36 - awg) / 39)
+    return round(d, 2), round(3.141592653589793 * d * d / 4, 2)
+
+
+def _dados_gerais(todas: list[str], titulo: str, texto: str, paginas: list[str]) -> dict | None:
+    """Folha de produto único: bloco 'DADOS GERAIS' com os rótulos seguidos dos valores na mesma ordem
+    (Nome do produto | Seção transversal AWG | Diâmetro externo nominal [mm] | Peso [kg/km])."""
+    ls = [l.strip() for l in todas]
+    ini = next((i for i, l in enumerate(ls) if l.upper() == "DADOS GERAIS"), None)
+    if ini is None:
+        return None
+    fim = next((i for i in range(ini + 1, min(ini + 12, len(ls))) if ls[i].upper().startswith("PESO")), None)
+    if fim is None:
+        return None
+    rotulos = ls[ini + 1:fim + 1]
+    valores = ls[fim + 1:fim + 1 + len(rotulos)]
+    campos = dict(zip([r.upper() for r in rotulos], valores))
+    pega = lambda chave: next((v for r, v in campos.items() if chave in r and RE_NUM.match(v)), None)
+    awg, d_ext, peso = pega("AWG"), pega("DIÂMETRO EXTERNO"), pega("PESO")
+    if awg is None or d_ext is None or peso is None:
+        return None
+    m = re.search(r"(\d+)\s*-?\s*P(?:ARES|\b)", f"{titulo}\n{texto}".upper())
+    n = int(m.group(1)) if m else 1
+    d_cond, secao = awg_mm(_num(awg))
+    rcc = None
+    for i, l in enumerate(ls):   # "Rcc máxima (a 20 ºC)" | "Ω/100m" | "8,5"  -> Ω/km
+        if l.upper().startswith("RCC") and i + 2 < len(ls) and RE_NUM.match(ls[i + 2]):
+            rcc = _num(ls[i + 2]) * (10 if "100" in ls[i + 1] else 1)
+            break
+    pag = next((k for k, pg in enumerate(paginas, start=1) if "DADOS GERAIS" in pg.upper()), 1)
+    return {"n_condutores": n, "secao": secao, "d_condutor": d_cond, "d_externo": _num(d_ext),
+            "peso_kg_km": _num(peso), "rcc": rcc, "awg": _num(awg), "pagina": pag}
+
+
 def aplicacao_sugerida(titulo: str, texto: str, tensao: str) -> str:
     t = f"{titulo} {texto[:600]}".upper()
+    mt = classe_mt(titulo)
+    if mt:
+        aluminio = re.search(r"\bAL\b", titulo.upper()) or "ALUM" in _campo(texto.splitlines(), "Material do condutor").upper()
+        return ("MTAL" if aluminio else "MT") + mt
     for padrao, aplic in REGRAS_APLICACAO:
         if re.search(padrao, t):
             return aplic
@@ -64,12 +202,17 @@ def ler_pdf(caminho: str, marca: str | None = None, aplicacao: str | None = None
     titulo = linhas_p1[0].strip() if linhas_p1 else os.path.splitext(os.path.basename(caminho))[0]
     texto = "\n".join(paginas)
     if marca is None:
-        marca = "Prysmian" if "PRYSMIAN" in texto.upper() else ""
+        # pelo nome do arquivo ("POLIRON-CABO DE CONTROLE.pdf") e, se não der, pelo texto da folha
+        arq_up, txt_up = os.path.basename(caminho).upper(), texto.upper()
+        marca = (next((m for m in MARCAS if arq_up.startswith(m.upper())), None)
+                 or next((m for m in MARCAS if m.upper() in txt_up), ""))
     todas = [l for l in texto.splitlines() if l.strip()]
     tensao = ""
     m = (re.search(r"(\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?\s*k?V)", texto, re.IGNORECASE)
          or RE_TENSAO.search(titulo) or RE_TENSAO.search(texto))
-    if m:
+    if classe_mt(titulo):
+        tensao = classe_mt(titulo) + "kV"
+    elif m:
         tensao = re.sub(r"\s+", "", m.group(1)).replace("KV", "kV").replace("kv", "kV")
     documento = next((l.strip() for l in todas if re.match(r"^[A-Z]{2}\d{2}_\w+_\d{8}$", l.strip())), "")
     aplic = aplicacao or aplicacao_sugerida(titulo, texto, tensao)
@@ -105,6 +248,41 @@ def ler_pdf(caminho: str, marca: str | None = None, aplicacao: str | None = None
                 i += 8
             else:
                 i += 1
+    if not itens:   # folha de média tensão
+        for npag, pg in enumerate(paginas, start=1):
+            for vals in _tabela_mt([l.strip() for l in pg.splitlines() if l.strip()]):
+                n, s = vals["n_condutores"], vals["secao"]
+                codigo = f"{aplic}-1x{n}x{str(s).replace('.', ',')}"
+                if codigo.upper() in vistos:
+                    avisos.append(f"p.{npag}: {codigo} repetido no catálogo (mantida a 1ª linha)")
+                    continue
+                vistos.add(codigo.upper())
+                itens.append({"codigo": codigo, "tensao": aplic, "formacao": f"1x{n}", "secao": s,
+                              "d_condutor": vals["d_condutor"], "esp_isolacao": vals["esp_isolacao"],
+                              "d_sobre_isolacao": vals["d_sobre_isolacao"], "d_externo": vals["d_externo"],
+                              "peso_kg_km": vals["peso_kg_km"], "rcc": vals["rcc"],
+                              **info, "pagina": npag, "padrao": False, "fonte": f"{info['arquivo']} p.{npag}"})
+        itens.sort(key=lambda it: (it["formacao"], it["secao"]))
+    if not itens:   # folhas com várias variantes por linha (Poliron Machcontrol)
+        its, avs = _tabela_variantes(paginas, info)
+        if its:
+            itens, avisos = its, avisos + avs
+            aplic = "CT/CTBL"
+            tensao = "/".join(sorted({i["tensao_isolamento"] for i in its}, key=len))
+            info["referencia"] = its[0]["referencia"].rsplit(" CM", 1)[0]
+    if not itens:   # folha de produto único (ex.: cabo de rede): "DADOS GERAIS" com AWG, Ø externo e peso
+        it = _dados_gerais(todas, titulo, texto, paginas)
+        if it:
+            n, s = it["n_condutores"], it["secao"]
+            itens.append({"codigo": f"{aplic}-1x{n}x{str(s).replace('.', ',')}", "tensao": aplic, "formacao": f"1x{n}",
+                          "secao": s, "d_condutor": it["d_condutor"], "esp_isolacao": None, "d_sobre_isolacao": None,
+                          "d_externo": it["d_externo"], "peso_kg_km": it["peso_kg_km"], "rcc": it["rcc"],
+                          **info, "condutor": info["condutor"] or ("Cobre" if "COBRE" in texto.upper() else ""),
+                          "isolacao": info["isolacao"] or next((m for m in ("PEAD", "PVC", "PE") if f" {m}" in texto.upper()), ""),
+                          "cobertura": info["cobertura"] or next((m for m in ("LSZH", "PVC") if m in texto.upper()), ""),
+                          "pagina": it["pagina"], "padrao": False,
+                          "fonte": f"{info['arquivo']} p.{it['pagina']}"})
+            avisos.append(f"{it['awg']} AWG = {str(s).replace('.', ',')} mm²; {n} pares (lidos do título/descrição)")
     if not itens:
         avisos.append("Nenhuma tabela de dados construtivos reconhecida neste PDF.")
     return {"referencia": info["referencia"], "marca": marca, "tensao": tensao, "aplicacao": aplic,

@@ -138,6 +138,8 @@ def planilhas_legadas_reproduzidas_pelo_projeto():
         leg = carregar(arq)
         proj = modelo.novo_projeto("t")
         proj["premissas"]["catalogo_preferido"] = "planilha"   # reproduz as planilhas com os cabos delas
+        proj["premissas"]["carga_reserva"] = "livre"           # e a regra de carga com reserva delas
+        proj["premissas"]["carga_septo"] = "separado"          # e a carga de cada compartimento em separado
         importar_para_projeto(proj, arq)
         res = modelo.calcular(proj)
         dif, total = [], 0
@@ -343,6 +345,35 @@ def memoria_em_word():
     assert u["id"] in doc
     # PDF e Word saem do mesmo conteúdo
     assert relatorio.memoria_html(proj, res).count("<h3>") == doc.count('w:val="Heading2"')
+    # corte do leito: uma figura por leito com cabos, no Word (PNG) e no HTML do PDF (SVG)
+    n_fig = sum(1 for u in res["unidades"].values() if u["tipo"] == "leito" and u["n_cabos"])
+    with zipfile.ZipFile(out) as z:
+        assert len([n for n in z.namelist() if n.startswith("word/media/")]) == n_fig > 0
+    arq = {}
+    relatorio.memoria_html(proj, res, arq)
+    assert len(arq) == n_fig
+
+
+@teste
+def corte_do_leito():
+    from ocupacao import corte
+    # três cabos de Ø 40 num leito de 100 mm: dois embaixo, o terceiro sobe para a 2ª camada
+    pecas = [dict(tag=t, d=40.0, k=1, tri=False, w=40.0, h=40.0, fam="BT") for t in "ABC"]
+    corte.arrumar(pecas, 100)
+    assert sorted(p["cam"] for p in pecas) == [1, 1, 2]
+    alto = next(p for p in pecas if p["cam"] == 2)
+    assert alto["y0"] == 40 and 0 <= alto["x"] <= 60
+    # trifólio de 3 cabos ocupa 2 diâmetros e altura 1,866 d
+    proj = modelo.novo_projeto("corte")
+    proj["trechos"] = [{"id": "LT-1", "tipo": "leito", "largura": 300, "aplicacao": "BT"}]
+    proj["cabos"] = [{"tag": "C1", "aplicacao": "BT", "n_cabos": 3, "n_condutores": 1, "secao": 95, "montagem": "T",
+                      "rota": ["LT-1"]}]
+    res = modelo.calcular(proj)
+    u = res["unidades"]["LT-1"]
+    s = corte.svg(u, proj, res)
+    assert s and s.count("<circle") == 3 and "Baixa tensão" in s
+    dados, w, h = corte.png(s)
+    assert dados[:4] == b"\x89PNG" and w > 100 and h > 50
 
 
 @teste
@@ -368,6 +399,176 @@ def tipo_de_cabo_criado_pelo_usuario():
     assert modelo.compativel("FO", "MT", tipos) is False
     assert modelo.compativel("FO", "C/I", tipos) is True
     assert modelo.familia_cabo("BT", tipos) == "FORCA"
+
+
+@teste
+def largura_da_tag_manda_no_trecho():
+    from ocupacao.ifc_leitura import PERFIL_PADRAO, agrupar_trechos
+    def seg(g, larg, comp):
+        return {"guid": g, "categoria": "segmento", "tag": "LTF-9-001(600)", "tipo": "leito", "largura": larg,
+                "altura": 100, "diametro_mm": None, "diametro_pol": "", "sistema": "CABOS DE BAIXA TENSÃO",
+                "tipo_nome": "Leito para Cabos 600x100 mm", "comprimento": comp}
+    avisos = []
+    ts = agrupar_trechos([seg("a", 600, 3.0), seg("b", 346, 0.6)], [("a", "b")], PERFIL_PADRAO, avisos)
+    assert [(t["id"], t["largura"], t["comprimento"]) for t in ts] == [("LTF-9-001(600)", 600.0, 3.6)], ts
+    assert any("medido 346" in a for a in avisos), avisos
+
+
+@teste
+def rota_pela_tag_sem_largura():
+    proj = modelo.novo_projeto("r")
+    proj["premissas"]["catalogo_preferido"] = "planilha"
+    proj["catalogo"].append({"codigo": "CT-1x4x1,5", "d_condutor": 1.4, "d_externo": 11, "peso_kg_km": 200})
+    comps = [{"sufixo": "C", "aplicacao": "CT", "largura": 100}, {"sufixo": "I", "aplicacao": "INST", "largura": 100}]
+    proj["trechos"] += [
+        {"id": "LT C/I-9-001(200)", "tipo": "leito", "aplicacao": "C/I", "largura": 200, "comprimento": 5,
+         "compartimentos": comps},
+        {"id": "LT C/I-9-001(600)", "tipo": "leito", "aplicacao": "C/I", "largura": 600, "comprimento": 1,
+         "compartimentos": [dict(c, largura=300) for c in comps]},
+        {"id": 'EC-9-001-Ø1"', "tipo": "eletroduto", "aplicacao": "CT", "diametro_mm": 25, "comprimento": 2}]
+    proj["cabos"].append({"tag": "C1", "aplicacao": "CT", "secao": 1.5, "n_cabos": 1, "n_condutores": 4,
+                          "montagem": "L", "rota": ["LT C/I-9-001", "EC-9-001", "XX-9-999"]})
+    rc = modelo.calcular(proj)["cabos"]["C1"]
+    assert rc["rota"] == ["LT C/I-9-001(200)-C", "LT C/I-9-001(600)-C", 'EC-9-001-Ø1"'], rc["rota"]
+    assert rc["pendentes"] == ["XX-9-999"]
+
+
+@teste
+def catalogo_sem_fabricante_usa_planilha():
+    from ocupacao.motor import Catalogo, ItemCatalogo
+    leg = ItemCatalogo("CT-1x4x0,75", 0.75, 8.0, 90)
+    assert Catalogo([leg]).buscar("CT", 4, 0.75, tensao="500V") is leg          # nenhum fabricante tem
+    pry = ItemCatalogo("CT-1x4x0,75", 0.75, 8.5, 95, "Prysmian", "X", tensao="300V")
+    assert Catalogo([pry, leg]).buscar("CT", 4, 0.75, tensao="500V") is None    # fabricante só em outra tensão
+    # cabo sem formação não derruba o cálculo do projeto
+    proj = modelo.novo_projeto("f")
+    proj["cabos"].append({"tag": "I9", "aplicacao": "INST(P)", "secao": None, "n_condutores": None, "rota": []})
+    assert "Formação incompleta" in modelo.calcular(proj)["cabos"]["I9"]["erro"]
+
+
+@teste
+def catalogo_pdf_media_tensao():
+    from ocupacao import catalogo_pdf
+    assert catalogo_pdf.classe_mt("EPROTENAX 90 15kV Cu B6") == "8,7/15"
+    assert catalogo_pdf.classe_mt("VOLTALENE 90 6kV Al B6") == "3,6/6"
+    assert catalogo_pdf.classe_mt("G7 SUPER EASY 1KV") == ""
+    assert catalogo_pdf.aplicacao_sugerida("VOLTALENE 90 35kV Al B6", "blindagem de fios", "") == "MTAL20/35"
+    assert catalogo_pdf.aplicacao_sugerida("EPRO COMPACT 105 10kV Cu B6", "", "") == "MT6/10"
+    pagina = ["ESPECIFICAÇÕES TÉCNICAS", "Seção nominal", "Resistência", "do condutor a", "20° C",
+              "16", "1", "4,65", "3,5", "14,4", "18,51", "483", "1,15",
+              "240", "3", "18,09", "3,5", "27,8", "68,61", "10.341", "0,0754", "Para obter mais informações"]
+    linhas = catalogo_pdf._tabela_mt(pagina)
+    assert len(linhas) == 2
+    assert linhas[0]["secao"] == 16 and linhas[0]["n_condutores"] == 1 and linhas[0]["d_externo"] == 18.51
+    assert linhas[1]["n_condutores"] == 3 and linhas[1]["peso_kg_km"] == 10341 and linhas[1]["d_sobre_isolacao"] == 27.8
+    assert catalogo_pdf.awg_mm(23) == (0.57, 0.26)
+    assert catalogo_pdf.aplicacao_sugerida("CAT.6A U/UTP", "CAT.6 4-Pares 23AWG", "") == "UTP"
+    assert modelo.familia_cabo("UTP") == "REDE" and modelo.compativel("UTP", "R")
+    assert not modelo.compativel("UTP", "C/I") and not modelo.compativel("UTP", "INST") and not modelo.compativel("INST(P)", "R")
+    from ocupacao import importar_lista
+    assert importar_lista.interpretar_formacao("4P") == (None, 4, "P", "L")       # lista: cabo de rede
+    assert importar_lista._secao_num("23 AWG") == 0.26
+    assert importar_lista.interpretar_isolacao("CABO UTP") == ("UTP", "")
+    # Poliron Machcontrol: uma linha "N x S" com padrão | blindado (E) | armado (C) vira 4 referências
+    pg_res = "Seção / Section Máx. DCR @20ºC\n(mm2)\n(ohm/km)\n0,5\n39\n1,5\n13,3\nTração máxima"
+    pg = ("Machcontrol XL – 500V – 0,5 mm²\nNúmero\n(n° x mm2)\nPeso /\n(kg/km)\n"
+          "2 x 0,5\n6,8 +/-1,2\n52,5\n7,3\n10,4 +/-1,5\n161,8\n7,3\n11,2 +/-1,5\n188,6\nwww.poliron.com.br")
+    its, _ = catalogo_pdf._tabela_variantes([pg_res, pg], {"marca": "Poliron", "arquivo": "x.pdf", "referencia": ""})
+    por_ref = {i["referencia"]: i for i in its}
+    assert len(its) == 4 and por_ref["MACHCONTROL XL CM 500V"]["codigo"] == "CT-1x2x0,5"
+    assert por_ref["MACHCONTROL XL CM 500V"]["d_externo"] == 6.8 and por_ref["MACHCONTROL XL CM 500V"]["rcc"] == 39
+    assert por_ref["MACHCONTROL XL CA 500V"]["codigo"] == "CTBL-1x2x0,5" and por_ref["MACHCONTROL XL CA 500V"]["peso_kg_km"] == 52.5
+    assert por_ref["MACHCONTROL XL CM E 500V"]["d_externo"] == 10.4 and por_ref["MACHCONTROL XL CM C 500V"]["peso_kg_km"] == 188.6
+    cat = modelo.catalogo_padrao()
+    assert cat and all(i.get("marca") for i in cat)          # catálogo padrão sem itens do legado
+    assert any(i["marca"] == "Poliron" and i["codigo"] == "CT-1x4x0,75" for i in cat)
+    assert any(i["codigo"] == "UTP-1x4x0,26" for i in cat)
+    # Poliron HM: instrumentação 1 par / 1 terna, 300 V
+    hm = {i["codigo"]: i for i in cat if i.get("referencia", "").startswith("HM FR")}
+    assert len(hm) == 10 and hm["INST(P)-1x1x1"]["d_externo"] == 6.2 and hm["INST(T)-1x1x2,5"]["peso_kg_km"] == 131
+    assert any(i["tensao"] == "MT8,7/15" for i in cat) and any(i["tensao"] == "MTAL8,7/15" for i in cat)
+
+
+@teste
+def lista_de_para_com_secoes():
+    from openpyxl import Workbook
+    from ocupacao import importar_lista
+    wb = Workbook()
+    wb.active.title = "F. Rosto"
+    wb.active.append(["PROJETO", "LISTA DE CABOS"])
+    ws = wb.create_sheet("CABOS")
+    for r in [["Nº PROJETO:", None, "PROJETO"], [],
+              ["ITEM", "Identificação\n(Tag)", "Formação", "Ref.", "Nº ", "Seção", "Comprimento (Nota 1)", "ÁREA", "DE", "PARA", "TRECHO"],
+              [], [None, None, "Tipo", None, "Cond.", " (mm²)", "(m)", "CWA", "(Tag)", "(Tag)"], [],
+              ["NOTA 1: O COMPRIMENTO É APROXIMADO."],
+              ["1- Cabos de Fibra Óptica"], ["1.1", "O01", "-", "-", "12F-SM", "-", 55, 2, "A", "B", "EO-2-002"],
+              ["3- Cabos de Controle e Instrumentação"],
+              ["3.1", "I01", "PVC 300V", "4a20mA", "1x1P", "1,0+SH", 40, 2, "RE-011", "FT-01", "LT C/I-2-024, EI-2-031"],
+              ["3.2", "C01", "PVC 500V", "24Vcc", "1x4C", "0,75", 30, 2, "RE-011", "XV-01", "LT C/I-2-024"],
+              ["3.3", "I02", "-", "-", "Cabo fornecido pelo fabricante", "-", 15, 2, "AIT", "AE", "EI-2-031"],
+              ["4- Cabos de Força"],
+              ["4.1", "F01", "EPR 8,7/15kV", "13800Vca", "2x(3x1C)", "185", "-", 6, "SE", "PA", "LTN-5-003"],
+              ["4.2", "F02", "HEPR\n0,6/1kV", "460Vca", "3x1C", "95", 80, 2, "CCM", "M", "LTF-2-001"],
+              ["4.3", "F03", "PVC 0,75kV", "220Vca", "1x1C", "50", 80, 2, "CCM", "M", "LTF-2-001"]]:
+        ws.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    dados = buf.getvalue()
+    lido = importar_lista.ler("lista.xlsx", dados)
+    assert [s["cabos"] for s in lido["secoes"]] == [1, 3, 3], lido["secoes"]
+    proj = modelo.novo_projeto("l")
+    rel = importar_lista.importar(proj, "lista.xlsx", dados, ["3- Cabos de Controle e Instrumentação", "4- Cabos de Força"])
+    assert rel["novos"] == 6 and rel["fora_das_secoes"] == 1 and rel["sem_formacao"] == ["I02"], rel
+    c = {x["tag"]: x for x in proj["cabos"]}
+    assert (c["I01"]["aplicacao"], c["I01"]["n_condutores"], c["I01"]["secao"]) == ("INST(P)", 1, 1.0)
+    assert (c["C01"]["aplicacao"], c["C01"]["n_condutores"], c["C01"]["tensao"]) == ("CT", 4, "500V")
+    assert (c["F01"]["aplicacao"], c["F01"]["n_cabos"], c["F01"]["n_condutores"], c["F01"]["montagem"]) == ("MT8,7/15", 6, 1, "T")
+    assert (c["F02"]["aplicacao"], c["F02"]["tensao"], c["F02"]["n_cabos"], c["F02"]["montagem"]) == ("BT", "0,6/1kV", 3, "T")
+    assert (c["F03"]["tensao"], c["F02"]["rota"], c["I01"]["comprimento_lista"]) == ("450/750V", ["LTF-2-001"], 40)
+    assert c["I01"]["rota"] == ["LT C/I-2-024", "EI-2-031"] and c["F01"]["origem"] == "SE"
+
+
+@teste
+def carga_com_reserva_e_septo():
+    # carga com reserva: só a reserva exigida (20 % da carga admissível) ou toda a largura livre (planilhas)
+    c = Cabo("X", "BT", 2.5, 3, 1, "L")
+    c.d_externo, c.d_condutor, c.peso_kg_km = 12.5, 2, 260
+    exig = calcular_leito(TrechoLeito("T", "BT", 200, 10, 1, cabos=[c]), Premissas())
+    livre = calcular_leito(TrechoLeito("T", "BT", 200, 10, 1, cabos=[c]), Premissas(carga_reserva="livre"))
+    assert abs(exig.reserva_100_kg_m - 4) < 1e-9 and exig.st_reserva_carga == "OK"
+    assert abs(livre.reserva_100_kg_m - (200 - c.largura_mm) / 10) < 1e-9 and livre.st_reserva_carga == "PEND"
+    # N-1997 9.1.3: seção reserva (20 % × 200 mm × 2 camadas = 80 mm) cheia de cabos com o peso por mm dos do trecho
+    cab = calcular_leito(TrechoLeito("T", "BT", 200, 10, 1, ov_camadas=2, cabos=[c]), Premissas(carga_reserva="cabos"))
+    assert abs(cab.reserva_100_kg_m - c.kg_m / c.largura_mm * 80) < 1e-9 and cab.st_reserva_carga == "OK"
+    assert modelo.novo_projeto("n")["premissas"]["carga_reserva"] == "cabos"
+    # leito com septo: peso próprio uma vez + cabos dos dois lados, contra a largura total
+    proj = modelo.novo_projeto("s")
+    proj["catalogo"] += [{"codigo": "CT-1x4x1,5", "d_condutor": 1.4, "d_externo": 11, "peso_kg_km": 200},
+                         {"codigo": "INST(P)-1x2x1", "d_condutor": 1.1, "d_externo": 9, "peso_kg_km": 120}]
+    proj["premissas"]["catalogo_preferido"] = "planilha"
+    proj["trechos"].append({"id": "L1(200)", "tipo": "leito", "aplicacao": "C/I", "largura": 200, "carga_propria": 10,
+                            "comprimento": 1, "compartimentos": [{"sufixo": "C", "aplicacao": "CT", "largura": 100},
+                                                                 {"sufixo": "I", "aplicacao": "INST", "largura": 100}]})
+    proj["cabos"] += [{"tag": "C1", "aplicacao": "CT", "secao": 1.5, "n_cabos": 1, "n_condutores": 4, "montagem": "L",
+                       "rota": ["L1(200)-C"]},
+                      {"tag": "I1", "aplicacao": "INST(P)", "secao": 1, "n_cabos": 1, "n_condutores": 2, "montagem": "L",
+                       "rota": ["L1(200)-I"]}]
+    proj["premissas"]["carga_reserva"] = "exigida"
+    r = modelo.calcular(proj)
+    kg = {t: r["cabos"][t]["kg_m"] for t in ("C1", "I1")}
+    assert all(kg.values()), r["cabos"]
+    for u in ("L1(200)-C", "L1(200)-I"):
+        x = r["unidades"][u]
+        assert abs(x["carga_kg_m"] - (10 + kg["C1"] + kg["I1"])) < 1e-6 and x["carga_adm_kg_m"] == 20, x
+        assert abs(x["reserva_100_kg_m"] - 4) < 1e-6 and x["st_geral_carga"] == "OK", x
+    # N-1997 9.1.3 no leito com septo: reserva de cada lado (20 % × 100 mm) cheia de cabos iguais aos daquele lado
+    proj["premissas"]["carga_reserva"] = "cabos"
+    r = modelo.calcular(proj)
+    esp = sum(kg[t] / r["cabos"][t]["largura_mm"] * 20 for t in ("C1", "I1"))
+    assert all(abs(r["unidades"][u]["reserva_100_kg_m"] - esp) < 1e-5 for u in ("L1(200)-C", "L1(200)-I")), r["unidades"]
+    proj["premissas"]["carga_septo"] = "separado"
+    x = modelo.calcular(proj)["unidades"]["L1(200)-C"]
+    assert abs(x["carga_kg_m"] - (10 + kg["C1"])) < 1e-6 and x["st_carga"] == "PEND" and "carga_leito_inteiro" not in x
 
 
 @teste

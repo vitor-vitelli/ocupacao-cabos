@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import copy
 import io
+import json
 import os
 import re
 import sys
@@ -264,9 +265,15 @@ def importar_planilha(pid):
 @app.post("/api/projetos/<pid>/lista_cabos")
 def importar_cabos(pid):
     arq = request.files["arquivo"]
+    dados = arq.read()
+    if request.form.get("previa"):
+        # só lê: o app mostra as seções da lista para escolher o que importar
+        lido = importar_lista.ler(arq.filename, dados)
+        return jsonify({"colunas": lido["colunas"], "secoes": lido["secoes"], "cabos": len(lido["linhas"])})
+    secoes = json.loads(request.form["secoes"]) if request.form.get("secoes") else None
     with TRAVA:
         proj = ler(pid)
-        rel = importar_lista.importar(proj, arq.filename, arq.read())
+        rel = importar_lista.importar(proj, arq.filename, dados, secoes)
         gravar(pid, proj)
     return estado(pid, proj, relatorio_lista=rel)
 
