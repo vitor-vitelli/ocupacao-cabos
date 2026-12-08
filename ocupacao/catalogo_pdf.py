@@ -140,6 +140,75 @@ def _tabela_variantes(paginas: list[str], info: dict) -> tuple[list, list]:
     return itens, avisos
 
 
+# Poliron instrumentação (NBR 10300, 300 V): cada página traz uma tabela que vale para dois tipos de blindagem
+# (mesmos dimensionais), ex.: "MA: blindagem alumínio" e "HM: sem blindagem". O blindado vem primeiro, para ser o
+# item padrão (é o que mais se aproxima dos valores das planilhas antigas).
+BLINDAGENS_INST = {
+    "MA": (0, "blindagem em fita de alumínio e dreno"), "HM": (1, "sem blindagem"),
+    "TA": (0, "blindagem total em fita de alumínio e dreno"), "TM": (1, "sem blindagem"),
+    "ITA": (0, "blindagem individual e total em fita de alumínio e drenos"),
+    "ITM": (1, "blindagem individual em fita de alumínio e drenos"),
+}
+NOMES_BLINDAGEM_INST = {"MA": "BLINDADO", "HM": "SEM BLINDAGEM", "TA": "BLINDAGEM TOTAL", "TM": "SEM BLINDAGEM",
+                        "ITA": "BLINDAGEM INDIVIDUAL E TOTAL", "ITM": "BLINDAGEM INDIVIDUAL"}
+RE_INST_MULTI = re.compile(r"^(\d+)\s*[xX]\s*([23])\s*[xX]\s*(\d+(?:[.,]\d+)?)$")   # "6 x 2 x 0,5" = 6 pares
+RE_INST_UNICO = re.compile(r"^([234])\s*[xX]\s*(\d+(?:[.,]\d+)?)$")                 # "2 x 0,5" = 1 par
+
+
+def _tabela_instrumentacao(paginas: list[str], info: dict) -> tuple[list, list]:
+    """Folhas Poliron de instrumentação: páginas "Instrumentação/Instrumentation – TA – 0.5 mm2" com linhas
+    "N x 2 x S" (N pares) ou "2 x S" / "3 x S" (1 par / 1 terna) | Ø externo | tolerância | peso."""
+    if not re.search(r"NBR\s*10300", "\n".join(paginas[:2])):
+        return [], []
+    ls_all = [l.strip() for pg in paginas for l in pg.splitlines() if l.strip()]
+    rcc = {}   # tabela "Máx. DCR @20ºC (Ohm/km)": seções numa linha, valores nas linhas seguintes
+    secs = next(([_num(x) for x in re.findall(r"(\d+(?:,\d+)?)\s*mm2", l)] for l in ls_all
+                 if len(re.findall(r"mm2", l)) >= 3), [])
+    if secs and "(Ohm/km)" in ls_all:
+        i = ls_all.index("(Ohm/km)") + 1
+        vals = [_num(x) for x in ls_all[i:i + len(secs)] if RE_NUM.match(x)]
+        if len(vals) == len(secs):
+            rcc = dict(zip(secs, vals))
+    volts = (re.search(r"(\d+)\s*V\b", "\n".join(paginas[:1])) or [None, "300"])[1]
+    itens, avisos, quadras = [], [], set()
+    for npag, pg in enumerate(paginas, start=1):
+        ls = [l.strip() for l in pg.splitlines() if l.strip()]
+        tipos = sorted({m.group(1) for l in ls for m in [re.match(r"^(MA|HM|TA|TM|ITA|ITM)\s*:", l)] if m},
+                       key=lambda t: BLINDAGENS_INST[t][0])
+        if not tipos:
+            continue
+        for i, l in enumerate(ls[:-3]):
+            mm, mu = RE_INST_MULTI.match(l), RE_INST_UNICO.match(l)
+            if not (mm or mu):
+                continue
+            d_ext, peso = _numtol(ls[i + 1]), _numtol(ls[i + 3])
+            if d_ext is None or peso is None or not re.match(r"^\+/-", ls[i + 2]):
+                continue
+            if mm:
+                n, por, s = int(mm.group(1)), int(mm.group(2)), _num(mm.group(3))
+            else:
+                n, por, s = 1, int(mu.group(1)), _num(mu.group(2))
+                if por == 4:   # quadra: o app não tem esse agrupamento
+                    quadras.add(l)
+                    continue
+            aplic = "INST(P)" if por == 2 else "INST(T)"
+            for tp in tipos:
+                itens.append({"codigo": f"{aplic}-1x{n}x{str(s).replace('.', ',')}", "tensao": aplic,
+                              "formacao": f"1x{n}", "secao": s,
+                              "d_condutor": round((4 * s / 3.141592653589793) ** 0.5, 2),   # a folha não traz
+                              "esp_isolacao": None, "d_sobre_isolacao": None, "d_externo": d_ext, "peso_kg_km": peso,
+                              "rcc": rcc.get(s), **info,
+                              "referencia": f"INSTRUMENTAÇÃO {tp} {NOMES_BLINDAGEM_INST[tp]} {volts}V",
+                              "tensao_isolamento": f"{volts}V", "isolacao": "PVC/E (105 °C)", "cobertura": "PVC/ST1",
+                              "condutor": f"Cobre classe 2, {BLINDAGENS_INST[tp][1]}",
+                              "pagina": npag, "padrao": False, "fonte": f"{info['arquivo']} p.{npag}"})
+    if itens:
+        avisos.append("Ø do condutor calculado pela seção (a folha não traz); Ø externo = valor nominal, sem a tolerância.")
+    if quadras:
+        avisos.append(f"{len(quadras)} formações em quadra (ex.: {sorted(quadras)[0]}) ficaram de fora: o app só tem pares e ternas.")
+    return itens, avisos
+
+
 def awg_mm(awg: float) -> tuple[float, float]:
     """Bitola AWG -> (Ø do condutor [mm], seção [mm²])."""
     d = 0.127 * 92 ** ((36 - awg) / 39)
@@ -263,6 +332,12 @@ def ler_pdf(caminho: str, marca: str | None = None, aplicacao: str | None = None
                               "peso_kg_km": vals["peso_kg_km"], "rcc": vals["rcc"],
                               **info, "pagina": npag, "padrao": False, "fonte": f"{info['arquivo']} p.{npag}"})
         itens.sort(key=lambda it: (it["formacao"], it["secao"]))
+    if not itens:   # folhas Poliron de instrumentação (cada tabela vale para dois tipos de blindagem)
+        its, avs = _tabela_instrumentacao(paginas, info)
+        if its:
+            itens, avisos = its, avisos + avs
+            aplic, tensao = "INST(P)/INST(T)", its[0]["tensao_isolamento"]
+            info["referencia"] = "INSTRUMENTAÇÃO " + "/".join(dict.fromkeys(i["referencia"].split()[1] for i in its))
     if not itens:   # folhas com várias variantes por linha (Poliron Machcontrol)
         its, avs = _tabela_variantes(paginas, info)
         if its:

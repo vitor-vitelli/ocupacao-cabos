@@ -483,9 +483,22 @@ def catalogo_pdf_media_tensao():
     assert cat and all(i.get("marca") for i in cat)          # catálogo padrão sem itens do legado
     assert any(i["marca"] == "Poliron" and i["codigo"] == "CT-1x4x0,75" for i in cat)
     assert any(i["codigo"] == "UTP-1x4x0,26" for i in cat)
-    # Poliron HM: instrumentação 1 par / 1 terna, 300 V
-    hm = {i["codigo"]: i for i in cat if i.get("referencia", "").startswith("HM FR")}
-    assert len(hm) == 10 and hm["INST(P)-1x1x1"]["d_externo"] == 6.2 and hm["INST(T)-1x1x2,5"]["peso_kg_km"] == 131
+    # Poliron instrumentação (NBR 10300, 300 V): cada tabela vale para o tipo blindado e o sem blindagem
+    pg1 = "INSTRUMENTAÇÃO\nPVC/PVC – 300V – 105ºC\nNBR 10300 – IEC 60502-1"
+    pg2 = "0,5 mm2 0,75 mm2 1,0 mm2\nMáx. DCR @20ºC\n(Ohm/km)\n37,08\n25,235\n18,643"
+    pg3 = ("Instrumentação/Instrumentation – MA\nPadrão / Standard\nHM: sem blindagem / no shield\n"
+           "MA: blindagem alumínio / aluminium shield\n(kg/km)\n2 x 0,5\n5,6\n+/-1,2\n46,3\n"
+           "3 x 1,0\n6,8\n+/-1,2\n78,2\n4 x 0,5\n6,5\n+/-1,2\n67,4")
+    pg4 = ("Instrumentação/Instrumentation – ITA – 0.5 mm2\nITA: blindagem individual e total alumínio\n"
+           "ITM: blindagem individual alumínio /  individual aluminium shield\n(kg/km)\n6 x 2 x 0,5\n14,4\n+/-1,5\n250,3")
+    its, avs = catalogo_pdf._tabela_instrumentacao([pg1, pg2, pg3, pg4], {"marca": "Poliron", "arquivo": "x.pdf", "referencia": ""})
+    ref = {(i["codigo"], i["referencia"].split()[1]): i for i in its}
+    assert len(its) == 6 and any("quadra" in a for a in avs)               # a quadra (4 x 0,5) fica de fora
+    assert its[0]["referencia"] == "INSTRUMENTAÇÃO MA BLINDADO 300V"          # o blindado vem antes (item padrão)
+    assert ref[("INST(P)-1x1x0,5", "HM")]["d_externo"] == 5.6 and ref[("INST(P)-1x1x0,5", "MA")]["rcc"] == 37.08
+    assert ref[("INST(T)-1x1x1", "MA")]["peso_kg_km"] == 78.2 and ref[("INST(P)-1x6x0,5", "ITM")]["d_externo"] == 14.4
+    inst = [i for i in cat if i.get("referencia", "").startswith("INSTRUMENTAÇÃO")]
+    assert len(inst) >= 400 and not any(i.get("referencia", "").startswith("HM FR") for i in cat)
     assert any(i["tensao"] == "MT8,7/15" for i in cat) and any(i["tensao"] == "MTAL8,7/15" for i in cat)
 
 

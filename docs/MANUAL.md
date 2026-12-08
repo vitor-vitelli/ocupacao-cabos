@@ -157,11 +157,22 @@ combustível um pouco maior (a favor da segurança). O Ø externo é o nominal, 
 Num cabo sem referência escolhida, os itens Prysmian continuam na frente (vêm antes no catálogo); a Poliron entra
 nas formações que a Prysmian não tem (ex.: CT 4×0,75, 6×6, 15×6) ou quando escolhida na coluna Referência.
 
-**Poliron HM (cabo de instrumentação, PVC/E 105 °C, classe 2, 300 V).** 1 par (INST(P)) ou 1 terna (INST(T)) de
-0,5 a 2,5 mm², sem blindagem, 10 itens (`INST(P)-1x1x0,5` … `INST(T)-1x1x2,5`). A folha traz a tabela como desenho, sem
-texto, então os valores foram transcritos em `ferramentas/importar_poliron_hm.py` (rode o script para recolocá-los no
-catálogo padrão). Como na Machcontrol, o Ø do condutor é o equivalente da seção. Cabos de instrumentação com vários
-pares ou ternas continuam sem item de fabricante.
+**Poliron instrumentação (PVC/E 105 °C, PVC/ST1, classe 2, 300 V, NBR 10300).** 450 itens, de 0,5 a 4 mm². Cada
+tabela da folha vale para dois tipos de blindagem com os mesmos dimensionais, e o app cria um item para cada um:
+
+| Referência | Construção | Formações |
+|---|---|---|
+| INSTRUMENTAÇÃO MA BLINDADO | 1 elemento, blindagem em fita de alumínio e dreno | 1 par (INST(P)) e 1 terna (INST(T)) |
+| INSTRUMENTAÇÃO HM SEM BLINDAGEM | 1 elemento, sem blindagem | 1 par e 1 terna |
+| INSTRUMENTAÇÃO TA BLINDAGEM TOTAL | vários pares, blindagem total em alumínio | 2 a 36 pares |
+| INSTRUMENTAÇÃO TM SEM BLINDAGEM | vários pares, sem blindagem | 2 a 36 pares |
+| INSTRUMENTAÇÃO ITA BLINDAGEM INDIVIDUAL E TOTAL | vários pares, blindagem por par e total | 2 a 36 pares |
+| INSTRUMENTAÇÃO ITM BLINDAGEM INDIVIDUAL | vários pares, blindagem por par | 2 a 36 pares |
+
+Num cabo sem referência escolhida, vale a de blindagem total (TA) ou a MA (1 par ou terna): são as que mais se aproximam
+dos valores das planilhas antigas (ex.: 6 pares × 0,5 mm²: planilha Ø 13,1 mm, TA Ø 13,2 mm, ITA Ø 14,4 mm). Para
+cabos com blindagem individual, escolha ITA ou ITM na coluna Referência. As quadras (4 condutores) ficam de fora,
+porque o app só tem pares e ternas. Como na Machcontrol, o Ø do condutor é o equivalente da seção.
 
 **UTP (cabo de rede).** Código `UTP-1x4x0,26` (4 pares × 23 AWG = 0,26 mm²), Ø 8,2 mm, 60 kg/km. Na segregação é da família
 **Rede**: só passa em leitos e eletrodutos de rede (aplicação **R**), como pede a N-1997 9.6.9 (redes de automação em
@@ -171,7 +182,7 @@ bandejamento próprio). Em leito C/I, I, C ou de força, aparece como conflito d
 Média tensão: uma folha por classe (6, 10, 15, 20, 25 e 35 kV, que viram 3,6/6, 6/10, 8,7/15, 12/20, 15/25 e
 20/35 kV). Os cabos aéreos (Anti Tracking, Forex RDA) não entram: não vão em leito.
 
-**Sem item de fabricante.** Instrumentação com mais de 1 par ou terna e algumas formações ainda não têm folha no
+**Sem item de fabricante.** Instrumentação em várias ternas ou com nº ímpar de pares (ex.: 19 pares) e algumas formações ainda não têm folha no
 catálogo: BT multipolar de 50 a 240 mm², CTBL 2 a 4×16 e 2 e 4×25, MT tripolar de 300 a 630 mm² e MT alumínio tripolar. Cabos assim ficam com o erro "Cabo não encontrado no catálogo" até
 o item ser importado de um PDF ou criado à mão na aba Catálogo.
 
