@@ -528,6 +528,51 @@ def catalogo_pdf_media_tensao():
 
 
 @teste
+def separadores_e_instrumentacao_padrao():
+    import zipfile
+    from openpyxl import load_workbook
+    # TA (padrão) x ITA nas premissas, para instrumentação sem referência escolhida
+    proj = modelo.novo_projeto("inst")
+    assert proj["premissas"]["instrumentacao_padrao"] == "TA"
+    proj["cabos"] = [{"tag": "I-1", "aplicacao": "INST(P)", "n_cabos": 1, "n_condutores": 6, "secao": 0.5, "rota": []},
+                     {"tag": "I-2", "aplicacao": "INST(P)", "n_cabos": 1, "n_condutores": 1, "secao": 1, "rota": []},
+                     {"tag": "I-3", "aplicacao": "INST(P)", "n_cabos": 1, "n_condutores": 6, "secao": 0.5, "rota": [],
+                      "referencia": "Poliron INSTRUMENTAÇÃO TA BLINDAGEM TOTAL 300V"}]
+    r = modelo.calcular(proj)["cabos"]
+    assert "INSTRUMENTAÇÃO TA " in r["I-1"]["referencia"] and r["I-1"]["d_externo"] == 13.2, r["I-1"]
+    proj["premissas"]["instrumentacao_padrao"] = "ITA"
+    r = modelo.calcular(proj)["cabos"]
+    assert "INSTRUMENTAÇÃO ITA " in r["I-1"]["referencia"] and r["I-1"]["d_externo"] == 14.4, r["I-1"]
+    assert "INSTRUMENTAÇÃO MA " in r["I-2"]["referencia"]      # 1 par: não há ITA
+    assert "INSTRUMENTAÇÃO TA " in r["I-3"]["referencia"]      # referência escolhida no cabo manda
+    # separadores por tipo de cabo na memória (PDF/Word) e no Excel
+    assert modelo.grupo_cabo("BT") == (1, "Cabos de Força (Baixa Tensão)") and modelo.grupo_cabo("UTP")[1] == "Cabos de Rede"
+    assert modelo.grupo_cabo("FO", [{"codigo": "FO", "nome": "Fibra óptica"}]) == (5, "Cabos de Fibra óptica")
+    proj = modelo.novo_projeto("sep")
+    importar_para_projeto(proj, next(a for a in PLANILHAS if "CWA-03" in a))
+    res = modelo.calcular(proj)
+    u = next(u for u in res["unidades"].values()
+             if len({modelo.grupo_cabo(c["aplicacao"]) for c in proj["cabos"] if c["tag"] in u["cabos"]}) > 1)
+    tabs = [bl for bl in relatorio.memoria_blocos(proj, res) if bl[0] == "tabela" and bl[1][0] == "Tag"]
+    assert all(isinstance(t[2][0], dict) for t in tabs)                 # toda tabela de cabos começa por um grupo
+    seps = [lin["grupo"] for t in tabs for lin in t[2] if isinstance(lin, dict)]
+    assert any(x.startswith("Cabos de Controle (") for x in seps) and any(x.startswith("Cabos de Instrumentação (") for x in seps)
+    htm = relatorio.memoria_html(proj, res)
+    assert htm.count("class='grupo'") == len(seps)
+    out = relatorio.docx(proj, res, os.path.join(TMP, "sep.docx"))
+    with zipfile.ZipFile(out) as z:
+        assert z.read("word/document.xml").decode("utf-8").count("<w:gridSpan ") == len(seps)
+    assert u["n_cabos"] > 0
+    out = relatorio.excel(proj, res, os.path.join(TMP, "sep.xlsx"))
+    wb = load_workbook(out)
+    ws = wb["Cabos"]
+    assert str(ws.cell(2, 1).value).startswith("Cabos de ") and any(str(m).startswith("A2:") for m in ws.merged_cells.ranges)
+    n_grupos = len({modelo.grupo_cabo(c["aplicacao"]) for c in proj["cabos"]})
+    assert ws.max_row == 1 + len(proj["cabos"]) + n_grupos
+    assert len(wb["Detalhe por trecho"].merged_cells.ranges) > 0
+
+
+@teste
 def lista_de_para_com_secoes():
     from openpyxl import Workbook
     from ocupacao import importar_lista

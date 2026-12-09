@@ -169,9 +169,11 @@ tabela da folha vale para dois tipos de blindagem com os mesmos dimensionais, e 
 | INSTRUMENTAÇÃO ITA BLINDAGEM INDIVIDUAL E TOTAL | vários pares, blindagem por par e total | 2 a 36 pares |
 | INSTRUMENTAÇÃO ITM BLINDAGEM INDIVIDUAL | vários pares, blindagem por par | 2 a 36 pares |
 
-Num cabo sem referência escolhida, vale a de blindagem total (TA) ou a MA (1 par ou terna): são as que mais se aproximam
-dos valores das planilhas antigas (ex.: 6 pares × 0,5 mm²: planilha Ø 13,1 mm, TA Ø 13,2 mm, ITA Ø 14,4 mm). Para
-cabos com blindagem individual, escolha ITA ou ITM na coluna Referência. As quadras (4 condutores) ficam de fora,
+Num cabo sem referência escolhida, vale o tipo escolhido em **Premissas → Instrumentação sem referência**:
+- **TA** (blindagem total), o padrão: é o que mais se aproxima das planilhas antigas (ex.: 6 pares × 0,5 mm²: planilha Ø 13,1 mm, TA Ø 13,2 mm, ITA Ø 14,4 mm);
+- **ITA** (blindagem individual por par e total): em média, Ø 11 % maior e 23 % mais peso.
+
+Formações que não têm ITA usam MA ou TA: 1 par, ternas e 32 a 36 pares de 4 mm². Para um cabo específico, escolha a referência na coluna Referência da aba Cabos. As quadras (4 condutores) ficam de fora,
 porque o app só tem pares e ternas. Como na Machcontrol, o Ø do condutor é o equivalente da seção.
 
 **UTP (cabo de rede).** Código `UTP-1x4x0,26` (4 pares × 23 AWG = 0,26 mm²), Ø 8,2 mm, 60 kg/km. Na segregação é da família
@@ -302,6 +304,8 @@ Menu **Exportar**:
   No Revit, use filtros de vista (ex.: `Ocup_Status` = PEND em vermelho, `Ocup_Ocupacao_pct` > 80 em amarelo), tabelas de quantitativos e etiquetas com a ocupação.
 - **Memória de cálculo (PDF)** e **Memória de cálculo (Word)**: um documento só para o projeto todo, com premissas, critérios, arquivos IFC usados, resumo e memória por trecho com a lista de cabos e o corte do leito em escala (o mesmo desenho do app, um por leito/compartimento com cabos). O Word sai em A4 paisagem, com cabeçalho e "Folha X de Y", pronto para editar.
 - **Relatório (Excel)**: abas Resumo, Cabos e Detalhe por trecho.
+
+Nas listas de cabos da memória (PDF e Word) e do Excel (abas Cabos e Detalhe por trecho), os cabos vêm agrupados por tipo. Cada grupo abre com uma linha separadora, como na aba Cabos: "Cabos de Força (Baixa Tensão) (33)", "Cabos de Controle (2)" e assim por diante.
 - **Projeto (JSON)**: cópia de segurança.
 
 Os arquivos também ficam em `projetos/<nome>/saidas/`.

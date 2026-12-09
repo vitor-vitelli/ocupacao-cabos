@@ -108,10 +108,13 @@ class Catalogo:
       preferir_fabricante=True: 1º item de fabricante na ordem do catálogo (a tensão NÃO é suposta: se houver
       mais de uma, o cabo é marcado como "tensão não definida");
       sem item de fabricante, ou preferir_fabricante=False: 1º item das planilhas (sem marca, como o VLOOKUP)
-    > 1º item."""
+    > 1º item.
+    pref_inst: tipo de blindagem preferido para instrumentação ("TA" ou "ITA", 2ª palavra da referência
+    "INSTRUMENTAÇÃO ITA ..."); sem item desse tipo na formação, vale a regra acima."""
 
-    def __init__(self, itens: list[ItemCatalogo], preferir_fabricante: bool = True):
+    def __init__(self, itens: list[ItemCatalogo], preferir_fabricante: bool = True, pref_inst: str = ""):
         self.preferir_fabricante = preferir_fabricante
+        self.pref_inst = str(pref_inst or "").upper().strip()
         self._idx: dict[str, list[ItemCatalogo]] = {}
         for it in itens:
             self._idx.setdefault(it.codigo.upper(), []).append(it)
@@ -149,6 +152,10 @@ class Catalogo:
             return padrao
         fab = [it for it in its if it.marca]
         if self.preferir_fabricante and fab:
+            if self.pref_inst and str(aplicacao or "").upper().startswith("INST"):
+                pref = next((it for it in fab if (it.referencia.upper().split() + ["", ""])[1] == self.pref_inst), None)
+                if pref:
+                    return pref
             return fab[0]
         return next((it for it in its if not it.marca), its[0])   # tabela das planilhas
 

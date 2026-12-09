@@ -146,6 +146,8 @@ function assistPremissas() {
     <div class="grade" style="grid-template-columns:260px 1fr">
       <label>Modo de cálculo</label>${sel('prem|modo', p.modo, [['legado', 'Legado — reproduz as planilhas'], ['corrigido', 'Corrigido — NBR 5410 e correções']])}
       <label>Tensão dos cabos de BT</label>${sel('prem|tensao_bt', p.tensao_bt || '', [['', 'Não definida (escolher por cabo)'], ...tensoesBT().map(t => [t, t])])}
+      <label>Instrumentação sem referência</label>${sel('prem|instrumentacao_padrao', p.instrumentacao_padrao || 'TA',
+        [['TA', 'TA: blindagem total (fita de alumínio)'], ['ITA', 'ITA: blindagem individual por par e total']])}
       <label>Reserva em leitos [%]</label>${inp('prem|reserva_leito', p.reserva_leito, { tipo: 'pct' })}
       <label>Reserva em eletrodutos [%]</label>${inp('prem|reserva_eletroduto', p.reserva_eletroduto, { tipo: 'pct' })}
       <label>Nº de camadas admitido</label>${inp('prem|camadas', p.camadas, { tipo: 'num' })}
@@ -861,6 +863,8 @@ RENDER.premissas = () => {
         [['', 'Não definida (escolher por cabo)'], ...tensoesBT().map(t => [t, t])])}
       <label title="Vale para os cabos sem referência escolhida na aba Cabos">Cabos sem referência escolhida</label>${sel('prem|catalogo_preferido', p.catalogo_preferido || 'fabricante',
         [['fabricante', 'Catálogo de fabricante (ex.: Prysmian)'], ['planilha', 'Valores das planilhas antigas (legado)']])}
+      <label title="Cabos de instrumentação sem referência escolhida na aba Cabos (catálogo Poliron). Formações sem ITA, como 1 par, usam MA/TA. O ITA tem, em média, Ø 11 % maior e 23 % mais peso">Instrumentação sem referência</label>${sel('prem|instrumentacao_padrao', p.instrumentacao_padrao || 'TA',
+        [['TA', 'TA: blindagem total (fita de alumínio)'], ['ITA', 'ITA: blindagem individual por par e total']])}
       <label title="O que se soma à carga atual na verificação de carga com reserva">Carga com reserva em leitos</label>${sel('prem|carga_reserva', p.carga_reserva || 'exigida',
         [['cabos', 'Reserva cheia de cabos iguais aos do trecho (N-1997 9.1.3)'], ['exigida', 'Soma só a reserva exigida da carga admissível (ex.: 20 %)'], ['livre', 'Soma toda a largura livre (planilhas antigas)']])}
       <label title="Em leitos divididos por septo (ex.: C/I)">Carga em leitos com septo</label>${sel('prem|carga_septo', p.carga_septo || 'leito',

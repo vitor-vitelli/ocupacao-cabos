@@ -14,6 +14,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from . import corte
+from .modelo import agrupar_cabos
 
 VERDE, VERMELHO, CINZA = "C6EFCE", "FFC7CE", "EDEDED"
 
@@ -69,6 +70,19 @@ def linhas_cabos(proj, res):
     return out
 
 
+INST_PADRAO = {"TA": "TA (blindagem total)", "ITA": "ITA (blindagem individual e total)"}
+GRUPO = "__grupo__"   # chave da linha separadora nas tabelas de cabos
+
+
+def _com_separadores(linhas: list, aplicacao_de, tipos) -> list:
+    """Linhas agrupadas por tipo de cabo, cada grupo começando com {GRUPO: "Cabos de ... (n)"}."""
+    out = []
+    for titulo, its in agrupar_cabos(linhas, aplicacao_de, tipos):
+        out.append({GRUPO: f"{titulo} ({len(its)})"})
+        out += its
+    return out
+
+
 def _tabela(ws, linha, cab, dados, larg=None):
     borda = Border(*(Side(style="thin", color="999999"),) * 4)
     for j, h in enumerate(cab, 1):
@@ -78,6 +92,15 @@ def _tabela(ws, linha, cab, dados, larg=None):
         c.alignment = Alignment(wrap_text=True, vertical="center", horizontal="center")
         c.border = borda
     for i, d in enumerate(dados, linha + 1):
+        if GRUPO in d:   # linha separadora do tipo de cabo
+            c = ws.cell(i, 1, d[GRUPO])
+            c.font = Font(bold=True)
+            c.fill = PatternFill("solid", fgColor="D9E1F2")
+            c.alignment = Alignment(horizontal="center")
+            for j in range(1, len(cab) + 1):
+                ws.cell(i, j).border = borda
+            ws.merge_cells(start_row=i, start_column=1, end_row=i, end_column=len(cab))
+            continue
         for j, h in enumerate(cab, 1):
             c = ws.cell(i, j, d.get(h))
             c.border = borda
@@ -104,7 +127,8 @@ def excel(proj, res, caminho):
             ("Data", datetime.date.today().strftime("%d/%m/%Y")), ("Modo de cálculo", pr.get("modo")),
             ("Reserva mínima leito", pr.get("reserva_leito")), ("Nº de camadas", pr.get("camadas")),
             ("Carga admissível [kg/m/100 mm]", pr.get("kg_m_100mm")), ("Vol. combustível máx. [dm³/m]", pr.get("vol_comb_max")),
-            ("Reserva mínima eletroduto", pr.get("reserva_eletroduto"))]
+            ("Reserva mínima eletroduto", pr.get("reserva_eletroduto")),
+            ("Instrumentação sem referência", INST_PADRAO.get(pr.get("instrumentacao_padrao") or "TA"))]
     for i, (k, v) in enumerate(meta, 3):
         ws.cell(i, 1, k).font = Font(bold=True)
         ws.cell(i, 2, v)
@@ -119,8 +143,10 @@ def excel(proj, res, caminho):
 
     ws2 = wb.create_sheet("Cabos")
     dc = linhas_cabos(proj, res)
+    tipos = pr.get("tipos_cabo") or []
     if dc:
-        _tabela(ws2, 1, list(dc[0].keys()), dc, {"Tag": 20, "Rota": 60, "Pendências": 40})
+        _tabela(ws2, 1, list(dc[0].keys()), _com_separadores(dc, lambda d: d["Aplicação"], tipos),
+                {"Tag": 20, "Rota": 60, "Pendências": 40})
         ws2.freeze_panes = "B2"
 
     ws3 = wb.create_sheet("Detalhe por trecho")
@@ -146,7 +172,8 @@ def excel(proj, res, caminho):
                            "Ø condutor": r.get("d_condutor"), "Ø externo": r.get("d_externo"), "Montagem": c.get("montagem"),
                            ("Largura [mm]" if u["tipo"] == "leito" else "Área [mm²]"): _r(r.get("largura_mm") if u["tipo"] == "leito" else r.get("area_mm2")),
                            "kg/km": r.get("peso_kg_km"), "kg/m": _r(r.get("kg_m"), 3), "Vol. [dm³/m]": _r(r.get("vol_comb"), 4)})
-        lin = _tabela(ws3, lin + 2, list(linhas[0].keys()), linhas, {"Tag": 22}) + 2
+        lin = _tabela(ws3, lin + 2, list(linhas[0].keys()), _com_separadores(linhas, lambda d: d["Aplicação"], tipos),
+                      {"Tag": 22}) + 2
     wb.save(caminho)
     return caminho
 
@@ -163,6 +190,7 @@ table { border-collapse: collapse; width: 100%; margin: 3pt 0 6pt 0; }
 th { color: #1f3864; font-size: 7.5pt; font-weight: bold; padding: 2pt; border: 1px solid #7f7f7f; }
 td { font-size: 7.5pt; padding: 2pt; border: 1px solid #a6a6a6; text-align: center; }
 td.e { text-align: left; }
+td.grupo { background: #e4e8e6; font-weight: bold; font-size: 8pt; }
 .ok { color: #1e7b34; font-weight: bold; }
 .pend { color: #c00000; font-weight: bold; }
 .sem { color: #7f7f7f; }
@@ -199,6 +227,7 @@ def memoria_blocos(proj, res) -> list:
     Blocos: ("h1", txt) ("meta", [[(rótulo, valor), ...], ...]) ("h2", txt) ("h3", txt, status)
             ("p", [(txt, negrito), ...]) ("tabela", [cabeçalhos], [[(txt, classe), ...], ...])
             ("figura", svg, legenda)   — corte do leito (ocupacao/corte.py)
+    Linha de tabela {"grupo": txt} = separador do tipo de cabo (linha inteira, centralizada).
     classe: "e" (alinhado à esquerda), "ok" / "pend" / "sem" (status) ou ""."""
     info = proj.get("info", {})
     pr = proj["premissas"]
@@ -220,10 +249,11 @@ def memoria_blocos(proj, res) -> list:
         b.append(("p", [(info["objetivo"], False)]))
     sec("PREMISSAS")
     b.append(("tabela", ["Reserva mínima (leito)", "Nº de camadas", "Carga admissível [kg/m por 100 mm]",
-                         "Vol. combustível máx. [dm³/m]", "Reserva mínima (eletroduto)", "Modo"],
+                         "Vol. combustível máx. [dm³/m]", "Reserva mínima (eletroduto)", "Instrumentação (padrão)", "Modo"],
               [[(f"{_txt(_pct(pr.get('reserva_leito')))} %", ""), (_txt(pr.get("camadas")), ""),
                 (_txt(pr.get("kg_m_100mm")), ""), (_txt(pr.get("vol_comb_max")), ""),
-                (f"{_txt(_pct(pr.get('reserva_eletroduto')))} %", ""), (str(pr.get("modo", "")), "")]]))
+                (f"{_txt(_pct(pr.get('reserva_eletroduto')))} %", ""), (INST_PADRAO.get(pr.get("instrumentacao_padrao") or "TA", ""), ""),
+                (str(pr.get("modo", "")), "")]]))
     sec("CRITÉRIOS DE CÁLCULO")
     b += [("p", [("Largura ocupada por circuito: ", True),
                  ("instalação linear = nº de cabos × diâmetro externo; trifólio = (n − n/3) × diâmetro (três cabos ocupam "
@@ -299,14 +329,17 @@ def memoria_blocos(proj, res) -> list:
                         (_txt(_pct(u.get("ocupacao_pct"))), ""), (_txt(_pct(u.get("reserva_pct"))), ""),
                         (_txt(u.get("carga_kg_m"), 3), "")]]))
         linhas = []
-        for tag in u["cabos"]:
-            r = res["cabos"].get(tag, {})
-            c = por_tag.get(tag, {})
-            linhas.append([(tag, "e"), (str(c.get("aplicacao") or ""), ""), (_txt(c.get("secao")), ""),
-                           (_txt(c.get("n_cabos")), ""), (_txt(c.get("n_condutores")), ""), (_txt(r.get("d_condutor")), ""),
-                           (_txt(r.get("d_externo")), ""), (str(c.get("montagem") or ""), ""),
-                           (_txt(r.get("largura_mm") if u["tipo"] == "leito" else r.get("area_mm2")), ""),
-                           (_txt(r.get("peso_kg_km")), ""), (_txt(r.get("kg_m"), 3), ""), (_txt(r.get("vol_comb"), 4), "")])
+        tipos = pr.get("tipos_cabo") or []
+        for titulo, tags in agrupar_cabos(u["cabos"], lambda tg: por_tag.get(tg, {}).get("aplicacao"), tipos):
+            linhas.append({"grupo": f"{titulo} ({len(tags)})"})
+            for tag in tags:
+                r = res["cabos"].get(tag, {})
+                c = por_tag.get(tag, {})
+                linhas.append([(tag, "e"), (str(c.get("aplicacao") or ""), ""), (_txt(c.get("secao")), ""),
+                               (_txt(c.get("n_cabos")), ""), (_txt(c.get("n_condutores")), ""), (_txt(r.get("d_condutor")), ""),
+                               (_txt(r.get("d_externo")), ""), (str(c.get("montagem") or ""), ""),
+                               (_txt(r.get("largura_mm") if u["tipo"] == "leito" else r.get("area_mm2")), ""),
+                               (_txt(r.get("peso_kg_km")), ""), (_txt(r.get("kg_m"), 3), ""), (_txt(r.get("vol_comb"), 4), "")])
         b.append(("tabela", ["Tag", "Aplicação", "Seção [mm²]", "Nº cabos", "Nº cond./pares", "Ø cond. [mm]", "Ø ext. [mm]",
                              "Montagem", "Largura [mm]" if u["tipo"] == "leito" else "Área [mm²]", "kg/km", "kg/m",
                              "Vol. [dm³/m]"], linhas))
@@ -340,6 +373,7 @@ def memoria_html(proj, res, arquivos: dict | None = None) -> str:
             h.append("<p>" + "".join(f"<b>{e(t)}</b>" if bold else e(t) for t, bold in bl[1]) + "</p>")
         elif k == "tabela":
             h.append("<table><tr>" + "".join(f"<th>{e(c)}</th>" for c in bl[1]) + "</tr>" + "".join(
+                f"<tr><td class='grupo' colspan='{len(bl[1])}'>{e(lin['grupo'])}</td></tr>" if isinstance(lin, dict) else
                 "<tr>" + "".join(f"<td class='{cl}'>{e(t)}</td>" if cl else f"<td>{e(t)}</td>" for t, cl in lin) + "</tr>"
                 for lin in bl[2]) + "</table>")
     return "".join(h)
@@ -393,6 +427,13 @@ def _tabela_docx(cab, linhas, largura_total=15398, junto=False) -> str:
            f'</w:tblCellMar></w:tblPr><w:tblGrid>{grid}</w:tblGrid>',
            '<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>' + "".join(cel(c, w, cab=True) for c, w in zip(cab, larg)) + "</w:tr>"]
     for lin in linhas:
+        if isinstance(lin, dict):   # separador do tipo de cabo: uma célula na linha inteira
+            xml.append('<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr>'
+                       f'<w:tcW w:w="{sum(larg)}" w:type="dxa"/><w:gridSpan w:val="{n}"/>'
+                       '<w:shd w:val="clear" w:color="auto" w:fill="E4E8E6"/></w:tcPr>'
+                       + _par(_run(lin["grupo"], bold=True, tam=15), estilo="Tabela", alinh="center", keep=True)
+                       + "</w:tc></w:tr>")
+            continue
         xml.append("<w:tr><w:trPr><w:cantSplit/></w:trPr>" + "".join(cel(t, w, cl) for (t, cl), w in zip(lin, larg)) + "</w:tr>")
     xml.append("</w:tbl>")
     return "".join(xml) + _par("", estilo="Tabela", keep=junto)

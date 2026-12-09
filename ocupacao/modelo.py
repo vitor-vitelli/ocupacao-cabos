@@ -37,7 +37,10 @@ PREMISSAS_PADRAO = {"reserva_leito": 0.20, "camadas": 1, "kg_m_100mm": 10, "vol_
                     # "separado" (cada compartimento com o peso próprio inteiro, como as planilhas)
                     "carga_septo": "leito",
                     # tensão de isolamento dos cabos de BT que não dizem a sua ("" = não definida: escolher por cabo)
-                    "tensao_bt": ""}
+                    "tensao_bt": "",
+                    # instrumentação sem referência escolhida: "TA" (blindagem total) ou "ITA" (blindagem individual
+                    # por par e total), dos catálogos Poliron; formação sem ITA usa o TA/MA
+                    "instrumentacao_padrao": "TA"}
 # Divisão dos leitos de Controle/Instrumentação (septo): [largura total, controle, instrumentação] em mm.
 # Larguras fora da tabela: até 200 mm meio a meio; acima, instrumentação ≈ 1/3 (múltiplo de 100 mm).
 DIVISAO_CI_PADRAO = [[200, 100, 100], [300, 200, 100], [400, 200, 200], [500, 300, 200], [600, 400, 200],
@@ -124,6 +127,33 @@ def familia_cabo(aplicacao: str, tipos: list | None = None) -> str:
             f = str(tp.get("familia") or "").upper()
             return f if f in FAMILIAS_VALIDAS else ""
     return ""
+
+
+def grupo_cabo(aplicacao: str, tipos: list | None = None) -> tuple:
+    """(ordem, título) do grupo do cabo nas tabelas — o mesmo separador da aba Cabos (app.js grupoCabo)."""
+    a = str(aplicacao or "").upper().strip()
+    if a.startswith("MT"):
+        return (0, "Cabos de Média Tensão")
+    if a.startswith("BT"):
+        return (1, "Cabos de Força (Baixa Tensão)")
+    if a.startswith("CT"):
+        return (2, "Cabos de Controle")
+    if a.startswith("INST"):
+        return (3, "Cabos de Instrumentação")
+    if a == "UTP":
+        return (4, "Cabos de Rede")
+    tp = next((t for t in tipos or [] if a and str(t.get("codigo") or "").upper().strip() == a), None)
+    if tp:
+        return (5, f"Cabos de {tp.get('nome') or tp.get('codigo')}")
+    return (6, f"Cabos {a}") if a else (7, "Cabos sem aplicação")
+
+
+def agrupar_cabos(itens: list, aplicacao_de, tipos: list | None = None) -> list:
+    """[(título, [itens])] na ordem dos grupos; dentro do grupo, a ordem original."""
+    grupos = {}
+    for it in itens:
+        grupos.setdefault(grupo_cabo(aplicacao_de(it), tipos), []).append(it)
+    return [(g[1], v) for g, v in sorted(grupos.items(), key=lambda kv: kv[0])]
 
 
 def familias_trecho(aplicacao: str) -> set:
@@ -331,7 +361,8 @@ def calcular(proj: dict) -> dict:
                                  num(i.get("peso_kg_km")), str(i.get("marca") or ""), str(i.get("referencia") or ""),
                                  bool(i.get("padrao")), str(i.get("tensao_isolamento") or ""))
                     for i in proj["catalogo"] if i.get("codigo")],
-                   preferir_fabricante=proj["premissas"].get("catalogo_preferido", "fabricante") != "planilha")
+                   preferir_fabricante=proj["premissas"].get("catalogo_preferido", "fabricante") != "planilha",
+                   pref_inst=proj["premissas"].get("instrumentacao_padrao") or "TA")
     unid = unidades(proj)
     idx = indice_nomes(proj)
     tpid = {t["id"]: t for t in proj["trechos"]}
