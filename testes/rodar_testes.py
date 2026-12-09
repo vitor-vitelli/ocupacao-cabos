@@ -14,7 +14,7 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 
-from ocupacao import ifc_escrita, modelo, relatorio, roteamento  # noqa: E402
+from ocupacao import ifc_escrita, modelo, relatorio, revit, roteamento  # noqa: E402
 from ocupacao.ifc_leitura import ler_ifc, para_mm, pol_para_numero  # noqa: E402
 from ocupacao.importar_xlsm import carregar, importar_para_projeto  # noqa: E402
 from ocupacao.motor import calcular_leito, Premissas, TrechoLeito, Cabo  # noqa: E402
@@ -232,6 +232,31 @@ def fluxo_ifc_planilha_rota_exportacao():
     assert ue.get_psets(seg)["Ocupacao_Cabos"]["QtdCabos"] > 0
     assert len([s for s in f.by_type("IfcSystem") if s.ObjectType == "OCUPACAO_CABO"]) == info["grupos_cabos"] > 0
     assert all(p.OwnerHistory is not None for p in psets)    # obrigatório no IFC2x3
+    # pacote para o Revit: CSV ligado pelo ElementId (Tag do IFC) + script Dynamo
+    import csv as _csv
+    import json as _json
+    import zipfile
+    zarq = os.path.join(TMP, "revit.zip")
+    ir = revit.pacote(proj, res, [IFC], zarq, "fluxo")
+    with zipfile.ZipFile(zarq) as z:
+        nomes = z.namelist()
+        assert {"Ocupacao_para_Revit.dyn", "Ocupacao_para_Revit.py", "LEIA-ME.txt"} <= set(nomes), nomes
+        linhas = list(_csv.DictReader(z.read("fluxo - ocupacao_revit.csv").decode("utf-8-sig").splitlines(), delimiter=";"))
+        g = _json.loads(z.read("Ocupacao_para_Revit.dyn"))
+        script = z.read("Ocupacao_para_Revit.py").decode("utf-8")
+    assert len(linhas) == ir["linhas"] == ir["com_elementid"] > 0     # IFC do Revit: Tag = ElementId
+    l305 = next(r for r in linhas if r["Trecho"] == "LT C/I-305(400)" and r["Elemento"] == "segmento")
+    assert l305["ElementId"].isdigit() and int(l305["QtdCabos"]) > 0 and float(l305["Ocupacao_pct"]) > 0
+    assert f.by_guid(l305["IfcGUID"]).Tag == l305["ElementId"]
+    assert any(r["Elemento"] == "conexao" for r in linhas)
+    assert len({r["IfcGUID"] for r in linhas}) == len(linhas)
+    py = next(n for n in g["Nodes"] if n["NodeType"] == "PythonScriptNode")
+    assert py["Code"] == script and len(g["Connectors"]) == 2
+    # o script e o app usam os mesmos parâmetros e colunas
+    import ast
+    params = next(ast.literal_eval(n.value) for n in ast.parse(script).body
+                  if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "PARAMS")
+    assert [(c, p_, t_) for p_, c, t_ in params] == [(c, p_, t_) for c, p_, t_ in revit.COLUNAS]
     # relatórios
     relatorio.excel(proj, res, os.path.join(TMP, "r.xlsx"))
     relatorio.pdf(proj, res, os.path.join(TMP, "r.pdf"))

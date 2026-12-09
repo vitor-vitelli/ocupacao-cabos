@@ -283,6 +283,23 @@ Menu **Exportar**:
   - um `IfcSystem` por cabo com os elementos da rota que estão naquele arquivo.
 
   Abra no Navisworks, ACC, BIMcollab ou Solibri e filtre por `Ocupacao_Cabos.Status`.
+- **Revit: planilha + script Dynamo**: um `.zip` com:
+  - um CSV com uma linha por leito, eletroduto e conexão;
+  - o script `Ocupacao_para_Revit.dyn`, para o Dynamo do Revit 2022 ou mais novo;
+  - o mesmo script em `.py`, para pyRevit;
+  - um LEIA-ME.
+
+  Para usar:
+  1. Abra no Revit o **mesmo modelo** de onde saiu o IFC.
+  2. Abra o `.dyn` no Dynamo, escolha o CSV no nó "CSV do app" e clique em **Executar**.
+
+  O script cria, na primeira vez, os parâmetros compartilhados de instância em Bandejas de cabos, Conduítes e nas conexões deles:
+  - de número: `Ocup_Ocupacao_pct`, `Ocup_Reserva_pct`, `Ocup_Carga_kg_m`, `Ocup_Carga_pct`, `Ocup_VolComb_dm3_m`, `Ocup_Camadas`, `Ocup_QtdCabos`;
+  - de texto: `Ocup_Trecho`, `Ocup_Status`, `Ocup_Cabos`, `Ocup_Compartimentos`, `Ocup_Aplicacao`, `Ocup_Data`.
+
+  Depois grava os valores. Os elementos são achados pelo ElementId, que o exportador IFC do Revit grava no atributo Tag, ou, se não der, pelo IfcGUID. No fim, o nó Python mostra quantos elementos foram gravados e quais trechos não foram achados. Com **Limpar valores antigos** ligado, os `Ocup_` de todos os leitos e eletrodutos são apagados antes de gravar.
+
+  No Revit, use filtros de vista (ex.: `Ocup_Status` = PEND em vermelho, `Ocup_Ocupacao_pct` > 80 em amarelo), tabelas de quantitativos e etiquetas com a ocupação.
 - **Memória de cálculo (PDF)** e **Memória de cálculo (Word)**: um documento só para o projeto todo, com premissas, critérios, arquivos IFC usados, resumo e memória por trecho com a lista de cabos e o corte do leito em escala (o mesmo desenho do app, um por leito/compartimento com cabos). O Word sai em A4 paisagem, com cabeçalho e "Folha X de Y", pronto para editar.
 - **Relatório (Excel)**: abas Resumo, Cabos e Detalhe por trecho.
 - **Projeto (JSON)**: cópia de segurança.

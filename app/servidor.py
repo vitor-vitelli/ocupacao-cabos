@@ -23,7 +23,7 @@ sys.path.insert(0, RAIZ)
 
 from flask import Flask, jsonify, request, send_file  # noqa: E402
 
-from ocupacao import catalogo_pdf, ifc_escrita, importar_lista, modelo, relatorio, roteamento  # noqa: E402
+from ocupacao import catalogo_pdf, ifc_escrita, importar_lista, modelo, relatorio, revit, roteamento  # noqa: E402
 from ocupacao.ifc_leitura import PERFIL_PADRAO, ler_ifc, mesclar_perfil  # noqa: E402
 from ocupacao.importar_xlsm import importar_para_projeto  # noqa: E402
 
@@ -428,6 +428,14 @@ def exportar(pid, tipo):
             with zipfile.ZipFile(arq, "w", zipfile.ZIP_DEFLATED) as z:
                 for f in feitos:
                     z.write(f, os.path.basename(f))
+    elif tipo == "revit":
+        # CSV + script Dynamo/pyRevit que grava os parâmetros Ocup_ nos elementos do modelo Revit
+        ifcs = [caminho_modelo(p, m, ".ifc") for m in (proj.get("ifc") or {}).get("modelos") or []]
+        arq = os.path.join(saidas, f"{base} - ocupacao para Revit.zip")
+        info = revit.pacote(proj, res, ifcs, arq, base)
+        proj["historico"].append({"quando": modelo.agora(), "acao": "exportar_revit",
+                                  "detalhe": {k: v for k, v in info.items() if k != "arquivo"}})
+        gravar(pid, proj)
     elif tipo == "json":
         arq = os.path.join(p, "projeto.json")
     else:
